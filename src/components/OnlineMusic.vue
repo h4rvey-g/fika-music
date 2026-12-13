@@ -528,16 +528,9 @@ watch(visibleSongListKey, (listKey) => {
 });
 
 watch(
-  () => props.activeOnlineTrack,
-  (track, previousTrack) => {
-    if (
-      !track
-      || (previousTrack && onlineTracksMatch(track, previousTrack))
-      || !props.isActive
-      || visibleSongListKey.value === null
-    ) {
-      return;
-    }
+  () => props.activeOnlineTrack?.key,
+  (key) => {
+    if (!key || !props.isActive || visibleSongListKey.value === null) return;
     void songListFollow.followTrackChange();
   },
   { flush: "post" },

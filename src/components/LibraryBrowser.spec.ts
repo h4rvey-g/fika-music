@@ -264,20 +264,46 @@ describe("LibraryBrowser", () => {
     });
   });
 
-  it("pauses track following after user scrolling", async () => {
+  it("keeps manual scrolling until the next local track starts", async () => {
     const wrapper = mountLibrary(1, true);
     await flushPromises();
-    tauriMocks.invoke.mockClear();
+    virtualizerMocks.scrollToIndex.mockClear();
 
     await wrapper.get('[role="table"]').trigger("wheel");
+    await wrapper.setProps({ isPlaying: false });
+    await flushPromises();
+    expect(virtualizerMocks.scrollToIndex).not.toHaveBeenCalled();
+
+    await wrapper.setProps({ activeTrackId: 2, isPlaying: true });
+    await flushPromises();
+    expect(virtualizerMocks.scrollToIndex).toHaveBeenCalledWith(5, {
+      align: "center",
+      behavior: "smooth",
+    });
+    wrapper.unmount();
+  });
+
+  it("ignores a late position lookup after another track starts", async () => {
+    const wrapper = mountLibrary();
+    await flushPromises();
+    virtualizerMocks.scrollToIndex.mockClear();
+    let resolveFirst!: (index: number) => void;
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise<number>((resolve) => {
+      resolveFirst = resolve;
+    }));
+
+    await wrapper.setProps({ activeTrackId: 1 });
     await wrapper.setProps({ activeTrackId: 2 });
     await flushPromises();
+    resolveFirst(2);
+    await flushPromises();
 
-    expect(
-      tauriMocks.invoke.mock.calls.some(([command]) =>
-        command === "local_library_track_position"
-      ),
-    ).toBe(false);
+    expect(virtualizerMocks.scrollToIndex).toHaveBeenCalledTimes(1);
+    expect(virtualizerMocks.scrollToIndex).toHaveBeenCalledWith(5, {
+      align: "center",
+      behavior: "smooth",
+    });
+    wrapper.unmount();
   });
 
   it("keeps the active marker visible when the playing row is selected", async () => {

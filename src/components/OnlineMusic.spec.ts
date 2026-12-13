@@ -615,6 +615,24 @@ describe("Online Music workspace", () => {
     wrapper.unmount();
   });
 
+  it("follows the exact online row when two tracks have matching metadata", async () => {
+    const first = track(1);
+    const second = { ...track(2), title: first.title };
+    const { main, scrollTo, wrapper } = mountOnlineMusicInViewport(first);
+    mockTrackGeometry(main);
+    await flushPromises();
+    await search(wrapper, "Song", "songs", [first, second]);
+    await flushPromises();
+    main.scrollTop = 100;
+    scrollTo.mockClear();
+
+    await wrapper.setProps({ activeOnlineTrack: second });
+    await flushPromises();
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ behavior: "smooth", left: 23, top: 620 });
+    wrapper.unmount();
+  });
+
   it("uses instant positioning for track changes when reduced motion is requested", async () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
     const { main, scrollTo, wrapper } = mountOnlineMusicInViewport(track(1));
@@ -681,7 +699,7 @@ describe("Online Music workspace", () => {
     wrapper.unmount();
   });
 
-  it("pauses online following after user scrolling and restores it on re-entry", async () => {
+  it("resumes online following after manual scrolling on track change or re-entry", async () => {
     const { main, scrollTo, wrapper } = mountOnlineMusicInViewport(track(1));
     mockTrackGeometry(main);
     await flushPromises();
@@ -689,11 +707,14 @@ describe("Online Music workspace", () => {
     await flushPromises();
 
     main.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    main.scrollTop = 300;
     scrollTo.mockClear();
     await wrapper.setProps({ activeOnlineTrack: track(2) });
     await flushPromises();
-    expect(scrollTo).not.toHaveBeenCalled();
+    expect(scrollTo).toHaveBeenLastCalledWith({ behavior: "smooth", left: 23, top: 820 });
 
+    main.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    scrollTo.mockClear();
     await wrapper.setProps({ isActive: false });
     await wrapper.setProps({ isActive: true });
     await flushPromises();

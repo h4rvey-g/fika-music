@@ -49,6 +49,7 @@ export function useTrackListFollow({
   }
 
   async function followTrackChange() {
+    isFollowing.value = true;
     const behavior = prefersReducedMotion() ? "auto" : "smooth";
     return requestLocate(behavior);
   }
