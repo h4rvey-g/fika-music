@@ -110,6 +110,6 @@ export function setPlaybackSessionPaused(paused: boolean) {
   return invoke<PlaybackSessionSnapshot>(TAURI_COMMANDS.setPlaybackSessionPaused, { paused });
 }
 
-export function savePlaybackSessionProgress(positionSeconds: number) {
-  return invoke<void>(TAURI_COMMANDS.savePlaybackSessionProgress, { positionSeconds });
+export function savePlaybackSessionProgress(entryId: string, positionSeconds: number) {
+  return invoke<void>(TAURI_COMMANDS.savePlaybackSessionProgress, { entryId, positionSeconds });
 }

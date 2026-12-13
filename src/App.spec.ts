@@ -430,6 +430,8 @@ describe("application shell", () => {
         return Promise.resolve(syncMockPlaybackSession());
       }
       if (command === "clear_playback_session_upcoming") {
+        mockPlaybackContext = [];
+        mockPlaybackSession.streamOpen = false;
         mockPlaybackSession.upcoming = [];
         return Promise.resolve(syncMockPlaybackSession());
       }
@@ -957,6 +959,43 @@ describe("application shell", () => {
     wrapper.unmount();
   });
 
+  it("keeps a restored position when closing the app without starting audio", async () => {
+    mockPlaybackSession.current = playbackItem({ kind: "local", trackId: 1 });
+    mockPlaybackSession.positionSeconds = 42;
+    syncMockPlaybackSession();
+    const wrapper = mount(App);
+    await flushPromises();
+
+    wrapper.unmount();
+    expect(mockPlaybackSession.positionSeconds).toBe(42);
+  });
+
+  it("skips only one item when the media error also rejects play()", async () => {
+    const defaultInvoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "local_track_media_source") {
+        return Promise.resolve({ filePath: `/music/${args?.trackId}.mp3` });
+      }
+      if (command === "fail_playback_session_current") {
+        return flushPromises().then(() => defaultInvoke?.(command, args));
+      }
+      return defaultInvoke?.(command, args);
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementationOnce(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event("error"));
+      return Promise.reject(new Error("Media failed to load"));
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('button[aria-label="Play First"]').trigger("click");
+    await flushPromises();
+
+    await flushPromises();
+    expect(mockPlaybackSession.current?.track.title).toBe("Local Next");
+    expect(mockPlaybackSession.upcoming).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it("keeps the newest local track when media source requests resolve out of order", async () => {
     const firstTrack = createLocalTrack({ id: 1, title: "First" });
     const secondTrack = createLocalTrack({ id: 2, title: "Second" });
@@ -1002,6 +1041,9 @@ describe("application shell", () => {
 
     resolveFirstSource({ filePath: "/music/first.mp3" });
     await flushPromises();
+
+    expect(tauriMocks.invoke).not.toHaveBeenCalledWith("fail_playback_session_current");
+    expect(mockPlaybackSession.current?.track.title).toBe("Second");
 
     expect(wrapper.get('[data-testid="playback-track-info"]').text()).toContain("Second");
     expect(wrapper.get("audio").element.getAttribute("src")).toBe("/music/second.mp3");
@@ -1512,6 +1554,70 @@ describe("application shell", () => {
     wrapper.unmount();
   });
 
+  it("continues playing on the fallback source after a stream error", async () => {
+    onlineMusicSettings = createOnlineMusicSettings({
+      audioSourceSelectionMode: "manual",
+      playbackQuality: "128k",
+      audioSourcePriority: ["primary", "fallback"],
+    });
+    listedAudioSources = ["primary", "fallback"].map((id) => createAudioSourceRecord({ id }));
+    const track = createOnlineTrack({ key: "recover" });
+    let cached = true;
+    let finishRemoval!: () => void;
+    const removal = new Promise<void>((resolve) => { finishRemoval = resolve; });
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementationOnce(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event("error"));
+      return Promise.reject(new Error("Cached audio failed to load"));
+    });
+    const defaultInvoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_cached_online_playback" && cached) {
+        return Promise.resolve({
+          cacheId: "bad-cache",
+          candidate: track.candidates[0],
+          quality: "128k",
+          audioSourceId: "primary",
+          providerName: "Cached",
+        });
+      }
+      if (command === "remove_cached_online_playback") {
+        cached = false;
+        return removal;
+      }
+      if (command === "dispatch_audio_source_request") {
+        return Promise.resolve({
+          response: { action: "musicUrl", data: `https://cdn.test/${args?.audioSourceId}.mp3` },
+          diagnostics: [],
+        });
+      }
+      return defaultInvoke?.(command, args);
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (this: HTMLMediaElement) {
+      if (this.getAttribute("src")) queueMicrotask(() => this.dispatchEvent(new Event("canplay")));
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    wrapper.getComponent({ name: "OnlineMusic" }).vm.$emit("playRequest", track, [track], 0, false);
+    await flushPromises();
+    const audio = wrapper.get("audio");
+    expect(audio.attributes("src")).toBe("bad-cache");
+    const pause = vi.fn();
+    Object.defineProperty(audio.element, "pause", { value: pause, configurable: true });
+    finishRemoval();
+    await flushPromises();
+
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("remove_cached_online_playback", { cacheId: "bad-cache" });
+    expect(mockPlaybackSession.current?.track).toMatchObject({ key: "recover" });
+    expect(pause).not.toHaveBeenCalled();
+    expect(audio.attributes("src")).toBe("https://cdn.test/primary.mp3");
+    await audio.trigger("error");
+    await flushPromises();
+
+    expect(audio.attributes("src")).toBe("https://cdn.test/fallback.mp3");
+    expect(pause).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("re-resolves the current online track after changing its source or quality", async () => {
     onlineMusicSettings = createOnlineMusicSettings({ audioSourceSelectionMode: "manual" });
     listedAudioSources = [
@@ -1698,6 +1804,44 @@ describe("application shell", () => {
     wrapper.unmount();
   });
 
+  it("ignores a late queue batch and pending advance after clearing upcoming tracks", async () => {
+    const track = createOnlineTrack({ key: "before-clear" });
+    const next = createOnlineTrack({ key: "after-clear" });
+    let finish!: (tracks: OnlineTrack[]) => void;
+    const batch = new Promise<OnlineTrack[]>((resolve) => { finish = resolve; });
+    const loadNext = vi.fn(() => batch);
+    const defaultInvoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_cached_online_playback") {
+        return Promise.resolve({
+          cacheId: "cached",
+          candidate: track.candidates[0],
+          quality: "320k",
+          audioSourceId: "source",
+          providerName: "Cached",
+        });
+      }
+      return defaultInvoke?.(command, args);
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    wrapper.getComponent({ name: "OnlineMusic" }).vm.$emit("playRequest", track, [track, next], 0, true, loadNext);
+    await flushPromises();
+    expect(loadNext).toHaveBeenCalledOnce();
+    await wrapper.get("audio").trigger("ended");
+    await flushPromises();
+    wrapper.getComponent({ name: "PlaybackQueue" }).vm.$emit("clear");
+    await flushPromises();
+
+    finish([createOnlineTrack({ key: "too-late" })]);
+    await flushPromises();
+
+    expect(mockPlaybackSession.current?.track).toMatchObject({ key: track.key });
+    expect(mockPlaybackSession.upcoming).toEqual([]);
+    expect(tauriMocks.invoke.mock.calls.map(([command]) => command)).not.toContain("next_playback_session_item");
+    wrapper.unmount();
+  });
+
   it("preloads and plays the next appendable online batch after reaching the queue end", async () => {
     listedAudioSources = [
       createAudioSourceRecord({
@@ -1844,6 +1988,8 @@ describe("application shell", () => {
 
     expect(playbackRequests()).toHaveLength(2);
     expect(wrapper.get('footer[aria-label="Playback bar"]').text()).toContain("Track Two");
+    expect(mockPlaybackSession.streamOpen).toBe(false);
+    expect(mockPlaybackSession.canGoNext).toBe(false);
     wrapper.unmount();
     vi.useRealTimers();
   });
@@ -2181,6 +2327,10 @@ describe("application shell", () => {
     await wrapper.vm.$nextTick();
 
     expect(audio.currentTime).toBe(42);
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("save_playback_session_progress", {
+      entryId: mockPlaybackSession.current?.id,
+      positionSeconds: 42,
+    });
     expect(wrapper.get<HTMLInputElement>('input[aria-label="Seek playback"]').element.value)
       .toBe("42");
     wrapper.unmount();
@@ -2410,6 +2560,31 @@ describe("application shell", () => {
 
     expect(wrapper.findAll("[data-playback-queue-index]")).toHaveLength(250);
     expect(wrapper.findAll("[data-playback-queue-index]")[249]?.text()).toContain("Large 250");
+    wrapper.unmount();
+  });
+
+  it("does not restore a cleared queue when an older page arrives", async () => {
+    mockPlaybackSession.upcoming = Array.from({ length: 201 }, (_, index) =>
+      playbackItem({ kind: "local", trackId: index + 1 })
+    );
+    syncMockPlaybackSession();
+    const wrapper = mount(App);
+    await flushPromises();
+    const queue = wrapper.getComponent({ name: "PlaybackQueue" });
+    const page = structuredClone(mockPlaybackSession);
+    page.upcoming = page.upcoming.slice(200);
+    page.upcomingOffset = 200;
+    let finish!: () => void;
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(page);
+    }));
+    queue.vm.$emit("loadMore");
+    queue.vm.$emit("clear");
+    await flushPromises();
+    finish();
+    await flushPromises();
+
+    expect(queue.props("total")).toBe(0);
     wrapper.unmount();
   });
 

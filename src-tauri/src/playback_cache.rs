@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::http::header::{
     ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
@@ -25,6 +25,7 @@ const BYTES_PER_MB: u64 = 1024 * 1024;
 const CACHE_ENTRY_VERSION: u8 = 1;
 const CACHE_ENTRY_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_MEDIA_CHUNK_BYTES: u64 = 1024 * 1024;
+const MAX_PENDING_DOWNLOADS: usize = 2;
 const MAX_TRACK_KEY_BYTES: usize = 2048;
 const MAX_SOURCE_URL_BYTES: usize = 64 * 1024;
 const MEDIA_PREFIX_BYTES: u64 = 512;
@@ -95,6 +96,26 @@ pub(crate) struct PlaybackCache {
     in_flight: Mutex<HashSet<String>>,
 }
 
+pub(crate) struct PlaybackCacheDownload {
+    cache: Arc<PlaybackCache>,
+    cache_id: String,
+    request: CacheOnlinePlaybackRequest,
+}
+
+impl PlaybackCacheDownload {
+    pub(crate) fn store(self) -> Result<(), PlaybackCacheError> {
+        self.cache.store(&self.request, &self.cache_id)
+    }
+}
+
+impl Drop for PlaybackCacheDownload {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = self.cache.in_flight.lock() {
+            in_flight.remove(&self.cache_id);
+        }
+    }
+}
+
 impl PlaybackCache {
     pub(crate) fn new(root: PathBuf, max_size_mb: u32) -> Result<Self, PlaybackCacheError> {
         fs::create_dir_all(&root)?;
@@ -163,10 +184,10 @@ impl PlaybackCache {
     }
 
     pub(crate) fn reserve(
-        &self,
-        request: &CacheOnlinePlaybackRequest,
-    ) -> Result<Option<String>, PlaybackCacheError> {
-        validate_request(request)?;
+        self: &Arc<Self>,
+        request: CacheOnlinePlaybackRequest,
+    ) -> Result<Option<PlaybackCacheDownload>, PlaybackCacheError> {
+        validate_request(&request)?;
         if self.max_bytes.load(Ordering::Acquire) == 0 {
             return Ok(None);
         }
@@ -175,21 +196,22 @@ impl PlaybackCache {
             .in_flight
             .lock()
             .map_err(|_| PlaybackCacheError::LockPoisoned)?;
-        Ok(in_flight.insert(cache_id.clone()).then_some(cache_id))
+        // Skip opportunistic work rather than queueing more downloads behind slow servers.
+        if in_flight.len() >= MAX_PENDING_DOWNLOADS || !in_flight.insert(cache_id.clone()) {
+            return Ok(None);
+        }
+        Ok(Some(PlaybackCacheDownload {
+            cache: Arc::clone(self),
+            cache_id,
+            request,
+        }))
     }
 
-    pub(crate) fn store(
+    fn store(
         &self,
         request: &CacheOnlinePlaybackRequest,
         cache_id: &str,
     ) -> Result<(), PlaybackCacheError> {
-        validate_request(request)?;
-        let expected_cache_id = playback_cache_id(&request.track_key, request.quality);
-        if cache_id != expected_cache_id {
-            return Err(PlaybackCacheError::Invalid(
-                "cache identity does not match the track".to_owned(),
-            ));
-        }
         let initial_limit = self.max_bytes.load(Ordering::Acquire);
         if initial_limit == 0 {
             return Ok(());
@@ -295,12 +317,6 @@ impl PlaybackCache {
             return Err(error);
         }
         self.prune_locked(current_limit, Some(cache_id))
-    }
-
-    pub(crate) fn release(&self, cache_id: &str) {
-        if let Ok(mut in_flight) = self.in_flight.lock() {
-            in_flight.remove(cache_id);
-        }
     }
 
     pub(crate) fn remove(&self, cache_id: &str) -> Result<(), PlaybackCacheError> {
@@ -824,23 +840,19 @@ mod tests {
     #[test]
     fn stored_audio_should_be_found_and_served_without_an_upstream_request() {
         let directory = tempfile::tempdir().expect("cache directory should create");
-        let cache = PlaybackCache::new(
-            directory.path().join("playback"),
-            DEFAULT_PLAYBACK_CACHE_MAX_MB,
-        )
-        .expect("cache should initialize");
+        let cache = Arc::new(
+            PlaybackCache::new(
+                directory.path().join("playback"),
+                DEFAULT_PLAYBACK_CACHE_MAX_MB,
+            )
+            .expect("cache should initialize"),
+        );
         let body = b"ID3cached-audio".to_vec();
         let (source_url, server) = spawn_audio_response(body.clone());
         let request = cache_request(source_url);
-        let cache_id = cache
-            .reserve(&request)
-            .expect("cache request should validate")
-            .expect("cache request should reserve");
-
-        cache
-            .store(&request, &cache_id)
-            .expect("audio should be cached");
-        cache.release(&cache_id);
+        let download = cache.reserve(request).unwrap().unwrap();
+        let cache_id = download.cache_id.clone();
+        download.store().expect("audio should be cached");
         server.join().expect("test server should finish");
 
         let cached = cache
@@ -861,19 +873,16 @@ mod tests {
     #[test]
     fn protocol_should_honor_bounded_byte_ranges() {
         let directory = tempfile::tempdir().expect("cache directory should create");
-        let cache = PlaybackCache::new(directory.path().join("playback"), 1)
-            .expect("cache should initialize");
+        let cache = Arc::new(
+            PlaybackCache::new(directory.path().join("playback"), 1)
+                .expect("cache should initialize"),
+        );
         let body = b"ID3cached-audio".to_vec();
         let (source_url, server) = spawn_audio_response(body);
         let request = cache_request(source_url);
-        let cache_id = cache
-            .reserve(&request)
-            .expect("cache request should validate")
-            .expect("cache request should reserve");
-        cache
-            .store(&request, &cache_id)
-            .expect("audio should be cached");
-        cache.release(&cache_id);
+        let download = cache.reserve(request).unwrap().unwrap();
+        let cache_id = download.cache_id.clone();
+        download.store().expect("audio should be cached");
         server.join().expect("test server should finish");
         let protocol_request = Request::builder()
             .uri(format!("{PLAYBACK_CACHE_PROTOCOL}://localhost/{cache_id}"))
@@ -892,14 +901,35 @@ mod tests {
     }
 
     #[test]
+    fn rapid_track_changes_should_bound_pending_downloads_and_release_unused_slots() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Arc::new(PlaybackCache::new(directory.path().join("playback"), 1).unwrap());
+        let mut request = cache_request("https://media.test/song.mp3".to_owned());
+        let mut pending = Vec::new();
+        for index in 0..1_000 {
+            request.track_key = format!("track-{index}");
+            if let Some(reservation) = cache.reserve(request.clone()).unwrap() {
+                pending.push(reservation);
+            }
+        }
+        assert_eq!(pending.len(), MAX_PENDING_DOWNLOADS);
+        drop(pending);
+        request.track_key = "track-0".to_owned();
+        let _retry = cache.reserve(request.clone()).unwrap().unwrap();
+        assert!(cache.reserve(request).unwrap().is_none());
+    }
+
+    #[test]
     fn zero_size_limit_should_disable_new_cache_entries() {
         let directory = tempfile::tempdir().expect("cache directory should create");
-        let cache = PlaybackCache::new(directory.path().join("playback"), 0)
-            .expect("cache should initialize");
+        let cache = Arc::new(
+            PlaybackCache::new(directory.path().join("playback"), 0)
+                .expect("cache should initialize"),
+        );
         let request = cache_request("https://media.test/song.mp3".to_owned());
 
         let reservation = cache
-            .reserve(&request)
+            .reserve(request)
             .expect("cache request should validate");
 
         assert!(reservation.is_none());

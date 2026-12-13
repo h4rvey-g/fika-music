@@ -64,6 +64,7 @@ export type OnlinePlayback = {
   track: OnlineTrack;
   url: string;
   remoteUrl?: string;
+  cacheId?: string;
   providerName: string;
   candidate: Pick<
     OnlineTrack["candidates"][number],
@@ -150,7 +151,6 @@ function artistSetKey(value: string) {
 
 const defaultAudioSourceRouter = new AudioSourceRouter();
 const preloadedMedia = new Map<string, HTMLAudioElement>();
-const cachedPlaybackIds = new Map<string, string>();
 const PLAYBACK_CACHE_PROTOCOL = "fika-cache";
 
 type CachedOnlinePlayback = Omit<OnlinePlayback, "track" | "url" | "remoteUrl"> & {
@@ -187,16 +187,12 @@ export async function cacheOnlinePlayback(playback: OnlinePlayback): Promise<voi
   }
 }
 
-export async function invalidateCachedPlaybackUrl(url: string): Promise<boolean> {
-  const cacheId = cachedPlaybackIds.get(url);
-  if (!cacheId) return false;
-  cachedPlaybackIds.delete(url);
+export async function removeCachedOnlinePlayback(cacheId: string): Promise<void> {
   try {
     await invoke<void>(TAURI_COMMANDS.removeCachedOnlinePlayback, { cacheId });
   } catch {
     // A missing or already-pruned entry is equivalent to successful invalidation.
   }
-  return true;
 }
 
 export function listOnlineMusicChannels(includeExcluded = false) {
@@ -503,21 +499,14 @@ async function cachedOnlinePlayback(
   }
   const url = convertFileSrc(cached.cacheId, PLAYBACK_CACHE_PROTOCOL);
   if (options.excludedUrls?.has(url)) {
-    try {
-      await invoke<void>(TAURI_COMMANDS.removeCachedOnlinePlayback, {
-        cacheId: cached.cacheId,
-      });
-    } catch {
-      // Continue with remote resolution even if stale cache cleanup fails.
-    }
-    cachedPlaybackIds.delete(url);
+    await removeCachedOnlinePlayback(cached.cacheId);
     throwIfAborted(options.signal);
     return null;
   }
-  cachedPlaybackIds.set(url, cached.cacheId);
   return {
     track: options.track,
     url,
+    cacheId: cached.cacheId,
     providerName: cached.providerName,
     candidate: cached.candidate,
     audioSourceId: cached.audioSourceId,
@@ -990,7 +979,6 @@ export function invalidateOnlinePlaybackCaches() {
   resolvedPlaybackCache.clear();
   failedPlaybackCache.clear();
   defaultAudioSourceRouter.reset();
-  cachedPlaybackIds.clear();
   clearPreloadedMedia();
 }
 

@@ -85,7 +85,7 @@ import {
   cacheOnlinePlayback,
   clearPreloadedMedia,
   clearOnlinePlaybackFailures,
-  invalidateCachedPlaybackUrl,
+  removeCachedOnlinePlayback,
   invalidateOnlinePlaybackCaches,
   preloadMediaUrl,
   playbackAttemptKey,
@@ -412,7 +412,7 @@ const activeRemoteQuality = ref<string | null>(null);
 const activeOnlineAudioSourceId = ref<string | null>(null);
 const activeOnlineChannelId = ref<string | null>(null);
 const activeOnlineAttemptKey = ref<string | null>(null);
-const activeOnlineUrl = ref<string | null>(null);
+let activeOnlineCacheId: string | undefined;
 const sourceChangeMessage = ref<string | null>(null);
 const audioUrl = ref<string | null>(null);
 const isPlaying = ref(false);
@@ -458,6 +458,7 @@ const navigationHistory: AppLocation[] = [
 let navigationHistoryIndex = 0;
 let playbackDetailsGeneration = 0;
 let playbackRequestGeneration = 0;
+let failingPlaybackEntryId: string | null = null;
 let onlinePlaybackController: AbortController | null = null;
 let onlinePreloadController: AbortController | null = null;
 let onlinePreloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -723,13 +724,13 @@ onBeforeUnmount(() => {
   playbackDetailsGeneration += 1;
   playbackRequestGeneration += 1;
   onlinePlaybackController?.abort();
-  cancelOnlinePreload();
+  clearRemoteQueueContinuation();
   for (const unlisten of desktopLyricsUnlisteners) unlisten();
   for (const unlisten of collectionUnlisteners) unlisten();
   void globalShortcuts.dispose();
   appUpdater.dispose();
   sampleListeningTime();
-  void savePlaybackSessionProgress(playbackPosition.value);
+  persistPlaybackProgress();
 });
 
 function setMediaSessionAction(
@@ -1645,12 +1646,13 @@ function ownsOnlinePlaybackRequest(
 }
 
 function applyPlaybackSessionSnapshot(snapshot: PlaybackSessionSnapshot) {
-  if (playbackSession.value && snapshot.revision < playbackSession.value.revision) return;
+  if (playbackSession.value && snapshot.revision < playbackSession.value.revision) return null;
   playbackSession.value = snapshot;
   if (playbackMode.value !== snapshot.mode) playbackMode.value = snapshot.mode;
   if (snapshot.current && snapshot.current.id !== activePlaybackEntryId.value && snapshot.paused) {
     showRestoredPlaybackItem(snapshot.current);
   }
+  return snapshot;
 }
 
 function showRestoredPlaybackItem(item: PlaybackQueueItem) {
@@ -1691,8 +1693,9 @@ async function loadMorePlaybackQueueItems() {
       current.upcoming.length,
       PLAYBACK_QUEUE_PAGE_SIZE,
     );
+    if (playbackSession.value?.revision !== current.revision) return;
     if (page.revision !== current.revision) {
-      applyPlaybackSessionSnapshot(page);
+      applyPlaybackSessionSnapshot(await getPlaybackSession());
       return;
     }
     playbackSession.value = {
@@ -1711,9 +1714,7 @@ async function applyPlaybackSessionMutation(
   mutation: Promise<PlaybackSessionSnapshot>,
 ) {
   try {
-    const snapshot = await mutation;
-    applyPlaybackSessionSnapshot(snapshot);
-    return snapshot;
+    return applyPlaybackSessionSnapshot(await mutation);
   } catch (error) {
     appError.value = normalizeError(error);
     return null;
@@ -1747,9 +1748,8 @@ async function queuePlaybackInputs(tracks: PlaybackTrackInput[]) {
 }
 
 async function clearUpcomingPlaybackQueue() {
-  remoteQueueLoadMore.value = null;
+  clearRemoteQueueContinuation();
   await applyPlaybackSessionMutation(clearPlaybackSessionUpcoming());
-  cancelOnlinePreload();
 }
 
 async function removePlaybackQueueItem(index: number) {
@@ -1772,16 +1772,21 @@ async function playPlaybackSessionCurrent(
   initialPosition = 0,
 ) {
   const item = snapshot.current;
-  if (!item) return false;
+  if (!item || item.id !== playbackSession.value?.current?.id) return false;
+  const generation = beginPlaybackRequest();
   activePlaybackEntryId.value = item.id;
   let played = false;
   if (item.kind === "local") {
     activeOnlineTrack.value = null;
-    played = await playTrack(item.track, { initialPosition });
+    onlinePlaybackController?.abort();
+    resolvingOnlineTrackKey.value = null;
+    activeOnlineCacheId = undefined;
+    played = await playTrack(item.track, generation, initialPosition);
   } else {
     activeTrack.value = null;
-    played = (await playStandaloneOnlineTrack(item.track, initialPosition)) !== null;
+    played = await playStandaloneOnlineTrack(item.track, generation, initialPosition);
   }
+  if (!ownsPlaybackRequest(generation) || item.id !== playbackSession.value?.current?.id) return false;
   if (!played) {
     await skipFailedPlaybackSessionItem();
     return false;
@@ -1797,18 +1802,16 @@ async function playPlaybackSessionCurrent(
 }
 
 async function skipFailedPlaybackSessionItem() {
-  const failedId = playbackSession.value?.current?.id;
+  const failedId = activePlaybackEntryId.value;
+  if (!failedId || failedId === failingPlaybackEntryId || failedId !== playbackSession.value?.current?.id) return;
+  failingPlaybackEntryId = failedId;
   const snapshot = await applyPlaybackSessionMutation(failPlaybackSessionCurrent());
+  if (failingPlaybackEntryId === failedId) failingPlaybackEntryId = null;
   if (!snapshot || snapshot.current?.id === failedId || snapshot.consecutiveFailures >= 3) return;
   await playPlaybackSessionCurrent(snapshot);
 }
 
-type LocalPlaybackOptions = {
-  initialPosition?: number;
-};
-
-async function playTrack(track: LocalTrack, options: LocalPlaybackOptions = {}) {
-  const generation = beginPlaybackRequest();
+async function playTrack(track: LocalTrack, generation: number, initialPosition: number) {
   sampleListeningTime();
   isPreparingPlayback.value = true;
   appError.value = null;
@@ -1831,7 +1834,7 @@ async function playTrack(track: LocalTrack, options: LocalPlaybackOptions = {}) 
     const audio = audioElement.value;
     if (audio) {
       audio.volume = volume.value;
-      if (options.initialPosition) audio.currentTime = options.initialPosition;
+      if (initialPosition) audio.currentTime = initialPosition;
       await audio.play();
       if (!ownsPlaybackRequest(generation)) return false;
       isPlaying.value = true;
@@ -1873,7 +1876,7 @@ function clearRemotePlaybackQueue() {
   activeOnlineAudioSourceId.value = null;
   activeOnlineChannelId.value = null;
   activeOnlineAttemptKey.value = null;
-  activeOnlineUrl.value = null;
+  activeOnlineCacheId = undefined;
   sourceChangeMessage.value = null;
   if (sourceChangeMessageTimer) {
     clearTimeout(sourceChangeMessageTimer);
@@ -1993,7 +1996,7 @@ async function handleOnlinePlayRequest(
       Math.max(0, targetIndex),
       true,
       playbackMode.value,
-      appendable,
+      appendable && Boolean(loadMore),
     ),
   );
   if (snapshot) await playPlaybackSessionCurrent(snapshot);
@@ -2139,9 +2142,9 @@ function cancelOnlinePreload() {
 
 async function playStandaloneOnlineTrack(
   track: OnlineTrack,
-  initialPosition = 0,
+  generation: number,
+  initialPosition: number,
 ) {
-  const generation = beginPlaybackRequest();
   onlinePlaybackController?.abort();
   const controller = new AbortController();
   onlinePlaybackController = controller;
@@ -2155,13 +2158,19 @@ async function playStandaloneOnlineTrack(
       : null;
     const playback = prepared
       ?? await resolveConfiguredOnlinePlayback(track, controller.signal, false);
-    if (!ownsOnlinePlaybackRequest(generation, controller)) return null;
-    const applied = await applyOnlinePlayback(
-      playback,
-      generation,
-      initialPosition,
-    );
-    return applied ? generation : null;
+    if (!ownsOnlinePlaybackRequest(generation, controller)) return false;
+    try {
+      return await applyOnlinePlayback(playback, generation, initialPosition);
+    } catch (error) {
+      if (
+        !ownsOnlinePlaybackRequest(generation, controller)
+        || (error instanceof DOMException && ["AbortError", "NotAllowedError"].includes(error.name))
+      ) throw error;
+      await recordOnlinePlaybackFailure(track);
+      if (!ownsOnlinePlaybackRequest(generation, controller)) return false;
+      const retry = await resolveConfiguredOnlinePlayback(track, controller.signal, false);
+      return await applyOnlinePlayback(retry, generation, initialPosition);
+    }
   } catch (error) {
     if (
       ownsPlaybackRequest(generation)
@@ -2169,7 +2178,7 @@ async function playStandaloneOnlineTrack(
     ) {
       appError.value = playbackErrorMessage(error);
     }
-    return null;
+    return false;
   } finally {
     if (ownsOnlinePlaybackRequest(generation, controller)) {
       resolvingOnlineTrackKey.value = null;
@@ -2194,7 +2203,7 @@ async function applyOnlinePlayback(
   activeOnlineAttemptKey.value = activeOnlineChannelId.value
     ? playbackAttemptKey(playback.audioSourceId, activeOnlineChannelId.value, playback.quality)
     : null;
-  activeOnlineUrl.value = playback.url;
+  activeOnlineCacheId = playback.cacheId;
   audioUrl.value = playback.url;
   void loadRemoteTrackLyrics(
     {
@@ -2271,9 +2280,16 @@ async function playPreviousTrack() {
 
 async function playNextTrack(manual = true) {
   if (!canGoNext.value) return;
+  const generation = remoteQueueGeneration;
+  const currentId = playbackSession.value?.current?.id;
   await appendRemoteQueueBatchIfNeeded();
+  if (
+    generation !== remoteQueueGeneration
+    || currentId !== playbackSession.value?.current?.id
+    || !canGoNext.value
+  ) return;
   const snapshot = await applyPlaybackSessionMutation(nextPlaybackSessionItem(manual));
-  if (snapshot) await playPlaybackSessionCurrent(snapshot);
+  if (snapshot && snapshot.current?.id !== currentId) await playPlaybackSessionCurrent(snapshot);
 }
 
 function loadMoreRemoteQueue() {
@@ -2389,9 +2405,18 @@ function onAudioTimeUpdate() {
   }
   const currentSecond = Math.floor(playbackPosition.value);
   if (Math.abs(currentSecond - lastPersistedPlaybackSecond) >= 5) {
-    lastPersistedPlaybackSecond = currentSecond;
-    void savePlaybackSessionProgress(playbackPosition.value);
+    persistPlaybackProgress();
   }
+}
+
+function persistPlaybackProgress() {
+  const entryId = activePlaybackEntryId.value;
+  const audio = audioElement.value;
+  if (!entryId || !audio || isPreparingPlayback.value || entryId !== playbackSession.value?.current?.id) return;
+  lastPersistedPlaybackSecond = Math.floor(audio.currentTime);
+  void savePlaybackSessionProgress(entryId, audio.currentTime).catch((error) => {
+    appError.value = normalizeError(error);
+  });
 }
 
 function resetListeningSession() {
@@ -2466,8 +2491,7 @@ function seekPlaybackTo(position: number) {
   const nextPosition = Math.min(playbackDuration.value, Math.max(0, position));
   audio.currentTime = nextPosition;
   playbackPosition.value = nextPosition;
-  lastPersistedPlaybackSecond = Math.floor(nextPosition);
-  void savePlaybackSessionProgress(nextPosition);
+  persistPlaybackProgress();
 }
 
 function seekPlaybackBy(offset: number) {
@@ -2481,47 +2505,50 @@ function seekPlayback(event: Event) {
 }
 
 async function onAudioError() {
+  // During startup the pending play() promise handles the same media error.
+  if (isPreparingPlayback.value || activePlaybackEntryId.value !== playbackSession.value?.current?.id) return;
+  const wasPlaying = isPlaying.value;
   isPlaying.value = false;
   isPlaybackWaiting.value = false;
-  const failedUrl = activeOnlineUrl.value;
-  if (failedUrl) {
-    await invalidateCachedPlaybackUrl(failedUrl);
-    if (activeOnlineUrl.value !== failedUrl) return;
-  }
   if (activeOnlineTrack.value && activePlaybackEntryId.value) {
-    void recoverOnlinePlayback();
+    const generation = playbackRequestGeneration;
+    await recordOnlinePlaybackFailure(activeOnlineTrack.value);
+    if (ownsPlaybackRequest(generation)) {
+      await reloadActiveOnlinePlayback(t("Changing playback source"), wasPlaying);
+    }
     return;
   }
   appError.value = t("Playback failed for the selected track.");
   if (activePlaybackEntryId.value) await skipFailedPlaybackSessionItem();
 }
 
-async function recoverOnlinePlayback() {
-  const track = activeOnlineTrack.value;
-  if (!track) return;
-  if (activeOnlineAttemptKey.value) {
+async function recordOnlinePlaybackFailure(track: OnlineTrack) {
+  if (audioUrl.value) {
+    failedOnlineUrls.set(`${track.key}::${audioUrl.value}`, true);
+  }
+  if (activeOnlineCacheId) {
+    await removeCachedOnlinePlayback(activeOnlineCacheId);
+  } else if (activeOnlineAttemptKey.value) {
     failedOnlineAttempts.set(
       `${track.key}::${activeOnlineAttemptKey.value}`,
       true,
     );
     reportOnlinePlaybackFailure(activeOnlineAttemptKey.value);
   }
-  if (activeOnlineUrl.value) {
-    failedOnlineUrls.set(`${track.key}::${activeOnlineUrl.value}`, true);
-  }
-  await reloadActiveOnlinePlayback(t("Changing playback source"));
 }
 
-async function reloadActiveOnlinePlayback(message: string) {
+async function reloadActiveOnlinePlayback(message: string, wasPlaying = isPlaying.value) {
   const track = activeOnlineTrack.value;
   if (!track) return;
   const priorPosition = playbackPosition.value;
   const priorDuration = playbackDuration.value || track.durationSeconds || 0;
-  const wasPlaying = isPlaying.value;
   sourceChangeMessage.value = message;
 
-  const generation = await playStandaloneOnlineTrack(track, priorPosition);
-  if (generation === null || !ownsPlaybackRequest(generation)) {
+  const generation = beginPlaybackRequest();
+  const played = await playStandaloneOnlineTrack(track, generation, priorPosition);
+  if (!ownsPlaybackRequest(generation)) return;
+  if (!played) {
+    sourceChangeMessage.value = null;
     if (activePlaybackEntryId.value) await skipFailedPlaybackSessionItem();
     return;
   }

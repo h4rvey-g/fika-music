@@ -1367,6 +1367,15 @@ describe("Online Music workspace", () => {
       "Song 5",
       "Song 6",
     ]);
+
+    const items = Array.from({ length: 500 }, (_, index) => track(index + 7));
+    tauriMocks.invoke.mockResolvedValueOnce({
+      kind: "roaming", items, failures: [], supportedChannels: 1, completedChannels: 1,
+    });
+    expect(await loadNext()).toHaveLength(500);
+    expect(queue).toHaveLength(500);
+    expect(queue[0].key).toBe("song-7");
+    expect(queue[499].key).toBe("song-506");
     wrapper.unmount();
   });
 

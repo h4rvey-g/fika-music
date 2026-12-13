@@ -158,6 +158,7 @@ type DownloadFlightAnimation = {
 
 const FAVORITE_TRACK_PAGE_SIZE = 200;
 const MAX_FAVORITE_TRACK_PAGES = 100;
+const PRIVATE_ROAMING_LIMIT = 500;
 const SEARCH_SUMMARY_SIZE = 5;
 
 const props = defineProps<{
@@ -1230,6 +1231,9 @@ function appendUniqueTracks(target: OnlineTrack[], candidates: OnlineTrack[]) {
     return true;
   });
   target.push(...appended);
+  if (target.length > PRIVATE_ROAMING_LIMIT) {
+    target.splice(0, target.length - PRIVATE_ROAMING_LIMIT);
+  }
   return appended;
 }
 

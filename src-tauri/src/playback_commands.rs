@@ -107,8 +107,7 @@ fn playback_session_snapshot(
     let session = state
         .playback_session
         .lock()
-        .map_err(|_| AppError::StatePoisoned("playback_session").to_string())?
-        .clone();
+        .map_err(|_| AppError::StatePoisoned("playback_session").to_string())?;
     let library = state
         .library
         .lock()
@@ -345,16 +344,18 @@ pub(crate) fn set_playback_session_paused(
 #[tauri::command]
 pub(crate) fn save_playback_session_progress(
     state: State<'_, AppState>,
+    entry_id: String,
     position_seconds: f64,
 ) -> CommandResult<()> {
     let mut session = state
         .playback_session
         .lock()
         .map_err(|_| AppError::StatePoisoned("playback_session").to_string())?;
-    session.save_progress(position_seconds);
     let db = state
         .db
         .lock()
         .map_err(|_| AppError::StatePoisoned("db").to_string())?;
-    session.persist(&db).map_err(|error| error.to_string())
+    session
+        .save_progress(&db, &entry_id, position_seconds)
+        .map_err(|error| error.to_string())
 }

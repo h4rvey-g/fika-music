@@ -11,6 +11,7 @@ use super::LocalTrack;
 
 const ACTIVE_SESSION_ID: i64 = 1;
 const HISTORY_LIMIT: usize = 100;
+const STREAM_CONTEXT_LIMIT: usize = 500;
 const MAX_QUEUE_PAGE_SIZE: usize = 200;
 const MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
@@ -155,16 +156,21 @@ impl Default for PlaybackSession {
 
 impl PlaybackSession {
     pub(crate) fn load(connection: &Connection) -> Result<Self, PlaybackSessionError> {
-        let state_json = connection
+        let stored = connection
             .query_row(
-                "SELECT state_json FROM playback_session_state WHERE id = ?1",
+                "SELECT state_json, position_seconds FROM playback_session_state
+                 LEFT JOIN playback_session_progress USING (id) WHERE id = ?1",
                 [ACTIVE_SESSION_ID],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?)),
             )
             .optional()?;
-        let mut session = state_json
-            .map(|json| serde_json::from_str::<Self>(&json).map_err(PlaybackSessionError::from))
-            .unwrap_or_else(|| Ok(Self::default()))?;
+        let Some((json, progress)) = stored else {
+            return Ok(Self::default());
+        };
+        let mut session: Self = serde_json::from_str(&json)?;
+        if let Some(seconds) = progress.filter(|value| value.is_finite() && *value >= 0.0) {
+            session.position_seconds = seconds;
+        }
         session.paused = true;
         session.stream_open = false;
         Ok(session)
@@ -172,7 +178,8 @@ impl PlaybackSession {
 
     pub(crate) fn persist(&self, connection: &Connection) -> Result<(), PlaybackSessionError> {
         let state_json = serde_json::to_string(self)?;
-        connection.execute(
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
             "INSERT INTO playback_session_state (id, state_json, updated_at)
              VALUES (?1, ?2, unixepoch())
              ON CONFLICT(id) DO UPDATE SET
@@ -180,6 +187,9 @@ impl PlaybackSession {
                  updated_at = excluded.updated_at",
             params![ACTIVE_SESSION_ID, state_json],
         )?;
+        // The new snapshot includes its own position, so discard the old checkpoint atomically.
+        transaction.execute("DELETE FROM playback_session_progress", [])?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -318,14 +328,18 @@ impl PlaybackSession {
             self.history.clear();
             self.plan_after_current(start_index, rng);
         } else {
-            if let Some(current) = &mut self.current {
-                current.context_index = None;
-            }
-            self.context_cursor = None;
+            self.detach_previous_context();
             self.plan_queued_context(start_index, rng);
         }
         self.bump_revision();
         Ok(())
+    }
+
+    fn detach_previous_context(&mut self) {
+        self.context_cursor = None;
+        for entry in self.current.iter_mut().chain(&mut self.history) {
+            entry.context_index = None;
+        }
     }
 
     fn plan_after_current<R: Rng + ?Sized>(&mut self, start_index: usize, rng: &mut R) {
@@ -402,6 +416,9 @@ impl PlaybackSession {
         tracks: Vec<PlaybackTrackInput>,
         rng: &mut R,
     ) {
+        if !self.stream_open {
+            return;
+        }
         let mut seen: HashSet<String> = self.context.iter().map(StoredTrack::identity).collect();
         let start_index = self.context.len();
         let additions: Vec<StoredTrack> = tracks
@@ -422,7 +439,39 @@ impl PlaybackSession {
         self.baseline
             .extend(entries.iter().map(|entry| entry.id.clone()));
         self.upcoming.extend(entries);
+        self.trim_stream_context();
         self.bump_revision();
+    }
+
+    fn trim_stream_context(&mut self) {
+        let excess = self.context.len().saturating_sub(STREAM_CONTEXT_LIMIT);
+        if excess == 0 {
+            return;
+        }
+        // A shuffled or reordered queue may still need tracks from the oldest batch.
+        let discard = self
+            .upcoming
+            .iter()
+            .filter_map(|entry| entry.context_index)
+            .min()
+            .map_or(excess, |first| first.min(excess));
+        if discard == 0 {
+            return;
+        }
+        self.context.drain(..discard);
+        self.context_cursor = self
+            .context_cursor
+            .and_then(|index| index.checked_sub(discard));
+        for entry in self
+            .current
+            .iter_mut()
+            .chain(&mut self.history)
+            .chain(&mut self.upcoming)
+        {
+            entry.context_index = entry
+                .context_index
+                .and_then(|index| index.checked_sub(discard));
+        }
     }
 
     pub(crate) fn close_stream<R: Rng + ?Sized>(&mut self, rng: &mut R) {
@@ -493,7 +542,7 @@ impl PlaybackSession {
         self.upcoming.clear();
         self.baseline.clear();
         self.context.clear();
-        self.context_cursor = None;
+        self.detach_previous_context();
         self.continuation_enabled = false;
         self.stream_open = false;
         self.consecutive_failures = 0;
@@ -605,10 +654,29 @@ impl PlaybackSession {
         }
     }
 
-    pub(crate) fn save_progress(&mut self, position_seconds: f64) {
-        if position_seconds.is_finite() && position_seconds >= 0.0 {
-            self.position_seconds = position_seconds;
+    pub(crate) fn save_progress(
+        &mut self,
+        connection: &Connection,
+        entry_id: &str,
+        position_seconds: f64,
+    ) -> Result<(), PlaybackSessionError> {
+        if !position_seconds.is_finite()
+            || position_seconds < 0.0
+            || position_seconds == self.position_seconds
+            || self
+                .current
+                .as_ref()
+                .is_none_or(|entry| entry.id != entry_id)
+        {
+            return Ok(());
         }
+        connection.execute(
+            "INSERT INTO playback_session_progress (id, position_seconds) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET position_seconds = excluded.position_seconds",
+            params![ACTIVE_SESSION_ID, position_seconds],
+        )?;
+        self.position_seconds = position_seconds;
+        Ok(())
     }
 
     pub(crate) fn snapshot<F>(
@@ -643,7 +711,8 @@ impl PlaybackSession {
             can_go_previous: !self.history.is_empty(),
             can_go_next: !self.upcoming.is_empty()
                 || (self.continuation_enabled
-                    && (self.stream_open || self.mode != PlaybackMode::Sequential)),
+                    && (self.stream_open
+                        || (!self.context.is_empty() && self.mode != PlaybackMode::Sequential))),
             position_seconds: self.position_seconds,
             paused: self.paused,
             stream_open: self.stream_open,
@@ -918,7 +987,7 @@ mod tests {
     #[test]
     fn replacing_only_the_future_should_preserve_current_progress_and_play_state() {
         let mut session = session(PlaybackMode::Sequential);
-        session.save_progress(42.0);
+        session.position_seconds = 42.0;
 
         session
             .replace_context(
@@ -938,17 +1007,175 @@ mod tests {
     }
 
     #[test]
-    fn persisted_session_should_restore_paused_and_freeze_an_open_stream() {
-        let connection = Connection::open_in_memory().expect("database should open");
-        connection
-            .execute_batch(
-                "CREATE TABLE playback_session_state (
-                    id INTEGER PRIMARY KEY CHECK(id = 1),
-                    state_json TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );",
+    fn long_streams_should_bound_consumed_tracks_and_keep_queue_indices_valid() {
+        let mut session = PlaybackSession::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        session
+            .replace_context(
+                vec![local(1), local(2)],
+                0,
+                true,
+                PlaybackMode::Sequential,
+                true,
+                &mut rng,
             )
-            .expect("session table should be created");
+            .unwrap();
+        for id in 3..=2_000 {
+            session.append_stream_batch(vec![local(id - 1), local(id)], &mut rng);
+            assert!(session.advance(&mut rng).unwrap());
+        }
+        assert_eq!(session.context.len(), STREAM_CONTEXT_LIMIT);
+        assert_eq!(upcoming_ids(&session), vec![2_000]);
+        assert_eq!(session.history.len(), HISTORY_LIMIT);
+        assert!(!session.prune_unavailable_local_tracks(|_| true));
+        assert!(session.previous());
+        assert_eq!(current_id(&session), Some(1_998));
+        session.close_stream(&mut rng);
+        session.append_stream_batch(vec![local(2_001)], &mut rng);
+        assert_eq!(upcoming_ids(&session), vec![1_999, 2_000]);
+        session.set_mode(PlaybackMode::Repeat, &mut rng);
+        assert_eq!(upcoming_ids(&session).last(), Some(&1_998));
+    }
+
+    #[test]
+    fn a_finite_playlist_should_repeat_all_tracks_beyond_the_stream_limit() {
+        let mut session = PlaybackSession::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        session
+            .replace_local_context(
+                (1..=600).collect(),
+                599,
+                true,
+                PlaybackMode::Repeat,
+                &mut rng,
+            )
+            .unwrap();
+        for _ in 0..2 {
+            for id in 1..=600 {
+                assert!(session.advance(&mut rng).unwrap());
+                assert_eq!(current_id(&session), Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_should_preserve_pending_tracks_reordered_to_the_tail() {
+        let mut session = PlaybackSession::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        session
+            .replace_context(
+                vec![local(1), local(2), local(3)],
+                0,
+                true,
+                PlaybackMode::Sequential,
+                true,
+                &mut rng,
+            )
+            .unwrap();
+        session.move_upcoming(0, 1).unwrap();
+        session.append_stream_batch((4..=600).map(local).collect(), &mut rng);
+        assert_eq!(upcoming_ids(&session)[..3], [3, 2, 4]);
+        assert_eq!(session.upcoming.len(), 599);
+        assert!(!session.prune_unavailable_local_tracks(|_| true));
+    }
+
+    #[test]
+    fn previous_after_replacing_the_queue_should_not_repeat_the_old_context() {
+        let mut session = session(PlaybackMode::Sequential);
+        let mut rng = StdRng::seed_from_u64(7);
+        session.advance(&mut rng).unwrap();
+        session
+            .replace_local_context(vec![8], 0, false, PlaybackMode::Sequential, &mut rng)
+            .unwrap();
+        assert!(session.previous());
+
+        session.set_mode(PlaybackMode::Repeat, &mut rng);
+        assert_eq!(upcoming_ids(&session), vec![3, 8]);
+        for _ in 0..1_000 {
+            assert!(session.advance(&mut rng).unwrap());
+            assert_eq!(upcoming_ids(&session), vec![8]);
+        }
+        assert_eq!(session.history.len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn clearing_the_queue_should_keep_current_and_history_without_stale_indices() {
+        let mut session = session(PlaybackMode::Sequential);
+        let mut rng = StdRng::seed_from_u64(7);
+        session.advance(&mut rng).unwrap();
+        session.clear_upcoming();
+        assert!(session.previous());
+        session.set_mode(PlaybackMode::Repeat, &mut rng);
+        assert_eq!(current_id(&session), Some(2));
+        assert_eq!(upcoming_ids(&session), vec![3]);
+        assert!(!session.prune_unavailable_local_tracks(|_| true));
+    }
+
+    #[test]
+    fn consuming_a_manual_track_after_clear_should_not_offer_an_empty_repeat_cycle() {
+        let mut session = session(PlaybackMode::Repeat);
+        session.clear_upcoming();
+        session.play_next(vec![local(7)]);
+        assert!(session.advance(&mut StdRng::seed_from_u64(7)).unwrap());
+
+        assert!(!session.snapshot(0, 10, |_| None).can_go_next);
+    }
+
+    #[test]
+    fn periodic_progress_should_not_rewrite_the_queue_or_follow_it_to_another_track() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::database::initialize(&mut connection).unwrap();
+        let mut session = PlaybackSession::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        session
+            .replace_local_context(
+                (1..=1_000).collect(),
+                0,
+                true,
+                PlaybackMode::Sequential,
+                &mut rng,
+            )
+            .unwrap();
+        session.persist(&connection).unwrap();
+        let queue_json = || {
+            connection
+                .query_row("SELECT state_json FROM playback_session_state", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        let initial = queue_json();
+        let entry_id = session.current.as_ref().unwrap().id.clone();
+        for second in 1..=100 {
+            session
+                .save_progress(&connection, &entry_id, f64::from(second))
+                .unwrap();
+        }
+        assert_eq!(
+            PlaybackSession::load(&connection).unwrap().position_seconds,
+            100.0
+        );
+        assert!(
+            initial == queue_json(),
+            "progress rewrote a {} byte queue",
+            initial.len()
+        );
+
+        session.advance(&mut rng).unwrap();
+        session.persist(&connection).unwrap();
+        session
+            .save_progress(&connection, &entry_id, 101.0)
+            .unwrap();
+        assert_eq!(
+            PlaybackSession::load(&connection).unwrap().position_seconds,
+            0.0
+        );
+    }
+
+    #[test]
+    fn persisted_session_should_restore_paused_and_freeze_an_open_stream() {
+        let mut connection = Connection::open_in_memory().expect("database should open");
+        crate::database::initialize(&mut connection).unwrap();
         let mut session = PlaybackSession::default();
         session
             .replace_context(
@@ -960,7 +1187,7 @@ mod tests {
                 &mut StdRng::seed_from_u64(3),
             )
             .expect("stream context should be valid");
-        session.save_progress(37.0);
+        session.position_seconds = 37.0;
         session
             .persist(&connection)
             .expect("session should persist");

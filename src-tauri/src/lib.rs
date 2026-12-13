@@ -686,15 +686,11 @@ fn restrict_path_to_current_user(_path: &Path, _mode: u32) -> std::io::Result<()
 fn register_source_request(
     state: &AppState,
     request_id: Option<&str>,
-) -> RemoteCommandResult<source_runtime::SourceCancellationToken> {
+) -> RemoteCommandResult<source_request_registry::RegisteredSourceRequest> {
     state
         .source_requests
         .register(request_id)
         .map_err(|error| remote_error(error.to_string()))
-}
-
-fn unregister_source_request(state: &AppState, request_id: Option<&str>) {
-    state.source_requests.unregister(request_id);
 }
 
 #[cfg(test)]
@@ -708,9 +704,8 @@ where
     T: Send + 'static,
     F: FnOnce(source_runtime::SourceCancellationToken) -> RemoteCommandResult<T> + Send + 'static,
 {
-    let cancellation = register_source_request(state, request_id)?;
-    let result = tauri::async_runtime::spawn_blocking(move || task(cancellation)).await;
-    unregister_source_request(state, request_id);
+    let registration = register_source_request(state, request_id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || task(registration.token())).await;
 
     match result {
         Ok(result) => result,
@@ -2499,14 +2494,13 @@ async fn online_music_recommendations(
     kind: source_runtime::MusicRecommendationKind,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineRecommendationsResult> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_music_recommendations_inner(&state, kind, cancellation)
+        online_music_recommendations_inner(&state, kind, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online music recommendation task failed: {error}"))?
 }
 
@@ -2661,14 +2655,13 @@ async fn online_music_playlists(
     state: State<'_, AppState>,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlinePlaylistsResult> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_music_playlists_inner(&state, cancellation)
+        online_music_playlists_inner(&state, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online music playlist task failed: {error}"))?
 }
 
@@ -2842,14 +2835,13 @@ async fn online_music_suggestions(
             failures: Vec::new(),
         });
     }
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_music_suggestions_inner(&state, &keyword, cancellation)
+        online_music_suggestions_inner(&state, &keyword, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online music suggestion task failed: {error}"))?
 }
 
@@ -2913,7 +2905,7 @@ fn start_online_music_search(
         return Err("Search query must not be empty".to_owned());
     }
     let search_id = uuid::Uuid::new_v4().to_string();
-    let cancellation =
+    let registration =
         register_source_request(state.inner(), Some(&search_id)).map_err(|error| error.message)?;
     {
         let db = state
@@ -2926,8 +2918,13 @@ fn start_online_music_search(
     let task_search_id = search_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        run_online_search(&app, &state, &task_search_id, &keyword, cancellation);
-        unregister_source_request(&state, Some(&task_search_id));
+        run_online_search(
+            &app,
+            &state,
+            &task_search_id,
+            &keyword,
+            registration.token(),
+        );
     });
     Ok(search_id)
 }
@@ -3010,14 +3007,20 @@ async fn online_music_search_page(
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineSearchSectionResult> {
     let keyword = keyword.trim().to_owned();
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_music_section(&state, &keyword, section, page, page_size, cancellation)
+        online_music_section(
+            &state,
+            &keyword,
+            section,
+            page,
+            page_size,
+            registration.token(),
+        )
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online music search task failed: {error}"))?
 }
 
@@ -3647,14 +3650,13 @@ async fn online_music_artist_tracks(
     artist: online_music::OnlineArtist,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineTrackPage> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_artist_tracks_inner(&state, artist, cancellation)
+        online_artist_tracks_inner(&state, artist, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online artist detail task failed: {error}"))?
 }
 
@@ -3709,14 +3711,13 @@ async fn online_music_artist_albums(
     page_size: u64,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineAlbumPage> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_artist_albums_inner(&state, artist, page, page_size, cancellation)
+        online_artist_albums_inner(&state, artist, page, page_size, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online artist albums task failed: {error}"))?
 }
 
@@ -3792,14 +3793,13 @@ async fn online_music_artist_biography(
     artist: online_music::OnlineArtist,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineArtistBiography> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_artist_biography_inner(&state, artist, cancellation)
+        online_artist_biography_inner(&state, artist, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online artist biography task failed: {error}"))?
 }
 
@@ -3840,14 +3840,13 @@ async fn online_music_album_tracks(
     page_size: u64,
     request_id: Option<String>,
 ) -> CommandResult<online_music::OnlineTrackPage> {
-    let cancellation = register_source_request(state.inner(), request_id.as_deref())
+    let registration = register_source_request(state.inner(), request_id.as_deref())
         .map_err(|error| error.message)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        online_album_tracks_inner(&state, album, page, page_size, cancellation)
+        online_album_tracks_inner(&state, album, page, page_size, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     result.map_err(|error| format!("online album detail task failed: {error}"))?
 }
 
@@ -3917,7 +3916,7 @@ async fn online_music_playlist_tracks(
     page_size: u64,
     request_id: Option<String>,
 ) -> Result<online_music::OnlineTrackPage, online_music::OnlinePlaylistDetailError> {
-    let cancellation =
+    let registration =
         register_source_request(state.inner(), request_id.as_deref()).map_err(|error| {
             online_music::OnlinePlaylistDetailError {
                 code: "request-failure".to_owned(),
@@ -3957,7 +3956,7 @@ async fn online_music_playlist_tracks(
                     account_ref: account_ref.clone(),
                     playlist_id: playlist.id,
                 },
-                cancellation,
+                registration.token(),
             )?;
             let source_runtime::SourceResponse::PlaylistRead(response) = outcome.response else {
                 return Err(online_music_plugin_error(
@@ -3981,7 +3980,7 @@ async fn online_music_playlist_tracks(
                     page,
                     page_size,
                 },
-                cancellation,
+                registration.token(),
             )?;
             let source_runtime::SourceResponse::PlaylistReadPublic(response) = outcome.response
             else {
@@ -4014,7 +4013,6 @@ async fn online_music_playlist_tracks(
         })
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
     match result {
         Ok(Ok(page)) => Ok(page),
         Ok(Err(error)) => Err(online_music::OnlinePlaylistDetailError {
@@ -4359,7 +4357,7 @@ async fn dispatch_audio_source_request(
             "audio source id must not be empty",
         ));
     }
-    let cancellation =
+    let registration =
         register_source_request(state.inner(), request_id.as_deref()).map_err(|error| {
             AudioSourceCommandError {
                 message: error.message,
@@ -4368,10 +4366,9 @@ async fn dispatch_audio_source_request(
         })?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        dispatch_audio_source_request_inner(&state, &audio_source_id, request, cancellation)
+        dispatch_audio_source_request_inner(&state, &audio_source_id, request, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
 
     match result {
         Ok(result) => result,
@@ -4732,7 +4729,7 @@ async fn dispatch_plugin_request(
     if plugin_id.is_empty() {
         return Err(plugin_command_error("Plugin id must not be empty"));
     }
-    let cancellation =
+    let registration =
         register_source_request(state.inner(), request_id.as_deref()).map_err(|error| {
             PluginCommandError {
                 message: error.message,
@@ -4741,10 +4738,9 @@ async fn dispatch_plugin_request(
         })?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        dispatch_plugin_request_inner(&state, &plugin_id, request, cancellation)
+        dispatch_plugin_request_inner(&state, &plugin_id, request, registration.token())
     })
     .await;
-    unregister_source_request(state.inner(), request_id.as_deref());
 
     match result {
         Ok(result) => result,

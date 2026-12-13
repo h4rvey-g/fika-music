@@ -50,17 +50,15 @@ pub(crate) fn cache_online_playback(
     state: State<'_, AppState>,
     request: playback_cache::CacheOnlinePlaybackRequest,
 ) -> CommandResult<()> {
-    let Some(cache_id) = state
+    let Some(download) = state
         .playback_cache
-        .reserve(&request)
+        .reserve(request)
         .map_err(|error| error.to_string())?
     else {
         return Ok(());
     };
-    let playback_cache = Arc::clone(&state.playback_cache);
     let _task = tauri::async_runtime::spawn_blocking(move || {
-        let _ = playback_cache.store(&request, &cache_id);
-        playback_cache.release(&cache_id);
+        let _ = download.store();
     });
     Ok(())
 }

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::source_runtime::SourceCancellationToken;
 
@@ -21,46 +21,61 @@ struct RegistryState {
 
 #[derive(Default)]
 pub(crate) struct SourceRequestRegistry {
-    state: Mutex<RegistryState>,
+    state: Arc<Mutex<RegistryState>>,
+}
+
+pub(crate) struct RegisteredSourceRequest {
+    state: Arc<Mutex<RegistryState>>,
+    id: Option<String>,
+    token: SourceCancellationToken,
+}
+
+impl RegisteredSourceRequest {
+    pub(crate) fn token(&self) -> SourceCancellationToken {
+        self.token.clone()
+    }
+}
+
+impl Drop for RegisteredSourceRequest {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            if let Ok(mut state) = self.state.lock() {
+                state.active.remove(id);
+            }
+        }
+    }
 }
 
 impl SourceRequestRegistry {
     pub(crate) fn register(
         &self,
         request_id: Option<&str>,
-    ) -> Result<SourceCancellationToken, SourceRequestRegistryError> {
-        let cancellation = SourceCancellationToken::default();
-        let Some(request_id) = normalized_request_id(request_id) else {
-            return Ok(cancellation);
-        };
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| SourceRequestRegistryError::Poisoned)?;
-        if state.active.contains_key(request_id) {
-            return Err(SourceRequestRegistryError::Duplicate(request_id.to_owned()));
+    ) -> Result<RegisteredSourceRequest, SourceRequestRegistryError> {
+        let token = SourceCancellationToken::default();
+        let id = normalized_request_id(request_id).map(str::to_owned);
+        if let Some(request_id) = &id {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| SourceRequestRegistryError::Poisoned)?;
+            if state.active.contains_key(request_id) {
+                return Err(SourceRequestRegistryError::Duplicate(request_id.to_owned()));
+            }
+            if let Some(index) = state
+                .pending_cancellations
+                .iter()
+                .position(|pending| pending == request_id)
+            {
+                state.pending_cancellations.remove(index);
+                token.cancel();
+            }
+            state.active.insert(request_id.clone(), token.clone());
         }
-        if let Some(index) = state
-            .pending_cancellations
-            .iter()
-            .position(|pending| pending == request_id)
-        {
-            state.pending_cancellations.remove(index);
-            cancellation.cancel();
-        }
-        state
-            .active
-            .insert(request_id.to_owned(), cancellation.clone());
-        Ok(cancellation)
-    }
-
-    pub(crate) fn unregister(&self, request_id: Option<&str>) {
-        let Some(request_id) = normalized_request_id(request_id) else {
-            return;
-        };
-        if let Ok(mut state) = self.state.lock() {
-            state.active.remove(request_id);
-        }
+        Ok(RegisteredSourceRequest {
+            state: Arc::clone(&self.state),
+            id,
+            token,
+        })
     }
 
     pub(crate) fn cancel(&self, request_id: &str) -> Result<bool, SourceRequestRegistryError> {
@@ -119,7 +134,20 @@ mod tests {
             .register(Some("request-1"))
             .expect("request should register");
 
-        assert!(cancellation.is_cancelled());
+        assert!(cancellation.token().is_cancelled());
+    }
+
+    #[test]
+    fn dropped_requests_should_release_their_ids() {
+        let registry = SourceRequestRegistry::default();
+        for _ in 0..1_000 {
+            let _request = registry.register(Some("request-1")).unwrap();
+            assert!(matches!(
+                registry.register(Some("request-1")),
+                Err(SourceRequestRegistryError::Duplicate(_))
+            ));
+        }
+        assert!(registry.is_empty());
     }
 
     #[test]
@@ -135,6 +163,6 @@ mod tests {
             .register(Some("request-0"))
             .expect("oldest request should register");
 
-        assert!(!oldest.is_cancelled());
+        assert!(!oldest.token().is_cancelled());
     }
 }

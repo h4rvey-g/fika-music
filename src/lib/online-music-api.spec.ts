@@ -176,6 +176,7 @@ describe("online music playback routing", () => {
     expect(convertFileSrc).toHaveBeenCalledWith("cache-entry-1", "fika-cache");
     expect(playback).toMatchObject({
       url: "fika-cache://localhost/cache-entry-1",
+      cacheId: "cache-entry-1",
       providerName: "Cached Source",
       quality: "320k",
     });

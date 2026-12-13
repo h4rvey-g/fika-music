@@ -3,7 +3,7 @@ use rusqlite_migration::{Migrations, M};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = 14;
+const CURRENT_SCHEMA_VERSION: i64 = 15;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CredentialStoreError {
@@ -381,6 +381,14 @@ fn migrations() -> Migrations<'static> {
             );
             ",
         ),
+        M::up(
+            "
+            CREATE TABLE IF NOT EXISTS playback_session_progress (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                position_seconds REAL NOT NULL CHECK(position_seconds >= 0)
+            );
+            ",
+        ),
     ])
 }
 
@@ -479,6 +487,7 @@ mod tests {
         assert!(has_table(&connection, "music_collections"));
         assert!(has_table(&connection, "music_collection_items"));
         assert!(has_table(&connection, "playback_session_state"));
+        assert!(has_table(&connection, "playback_session_progress"));
         assert!(has_column(
             &connection,
             "music_collections",
@@ -683,6 +692,40 @@ mod tests {
                 has_column(&connection, "music_collections", "smart_rules_json"),
             ),
             (CURRENT_SCHEMA_VERSION, true),
+        );
+    }
+
+    #[test]
+    fn upgrade_from_version_fourteen_preserves_the_queue_and_embedded_position() {
+        use crate::playback_session::{PlaybackMode, PlaybackSession};
+
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrations().to_version(&mut connection, 14).unwrap();
+        let mut session = PlaybackSession::default();
+        session
+            .replace_local_context(
+                vec![1, 2],
+                0,
+                true,
+                PlaybackMode::Sequential,
+                &mut rand::thread_rng(),
+            )
+            .unwrap();
+        let mut json = serde_json::to_value(session).unwrap();
+        json["position_seconds"] = serde_json::json!(42.5);
+        connection
+            .execute(
+                "INSERT INTO playback_session_state VALUES (1, ?1, unixepoch())",
+                [json.to_string()],
+            )
+            .unwrap();
+
+        initialize(&mut connection).unwrap();
+        let restored = PlaybackSession::load(&connection).unwrap();
+        let snapshot = restored.snapshot(0, 10, |_| None);
+        assert_eq!(
+            (snapshot.upcoming_total, snapshot.position_seconds),
+            (1, 42.5)
         );
     }
 
