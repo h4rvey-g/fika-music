@@ -1969,6 +1969,14 @@ fn is_metadata_line(line: &str) -> bool {
     METADATA_PREFIXES
         .iter()
         .any(|prefix| lowercase.starts_with(prefix))
+        || is_netease_credit_line(line)
+}
+
+// NetEase yrc/plain lyrics embed credits as JSON, e.g. {"t":0,"c":[{"tx":"作词: "}]}.
+fn is_netease_credit_line(line: &str) -> bool {
+    line.starts_with('{')
+        && serde_json::from_str::<Value>(line)
+            .is_ok_and(|value| value.get("c").is_some_and(Value::is_array))
 }
 
 fn embedded_lyrics(tagged_file: &TaggedFile) -> Option<String> {
@@ -2248,6 +2256,18 @@ mod tests {
                 .map(|word| word.text.as_str())
                 .collect::<String>(),
             "Original"
+        );
+    }
+
+    #[test]
+    fn parse_lyrics_should_skip_netease_json_credit_lines() {
+        let lines = parse_lyrics(
+            "{\"c\":[{\"tx\":\"作词: \"},{\"tx\":\"茉莉奶绿\",\"li\":\"http://x\"}]}\n{\"t\":0,\"c\":[{\"tx\":\"编曲: \"}]}\n月光华华\n晚点名",
+        );
+
+        assert_eq!(
+            lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            ["月光华华", "晚点名"]
         );
     }
 
