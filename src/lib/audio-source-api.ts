@@ -3,6 +3,7 @@ import { TAURI_COMMANDS } from "../generated/bindings";
 import type {
   AudioSourceAvailability,
   AudioSourceRecord,
+  AudioSourceReleaseImport,
   SourceCapability,
   SourceDiagnostic,
   SourceQuality,
@@ -56,6 +57,10 @@ export function importAudioSource(sourcePath: string) {
 
 export function importAudioSourceUrl(sourceUrl: string) {
   return invoke<AudioSourceRecord>(TAURI_COMMANDS.importAudioSourceUrl, { sourceUrl });
+}
+
+export function importAudioSourcesFromRelease() {
+  return invoke<AudioSourceReleaseImport>(TAURI_COMMANDS.importAudioSourcesFromRelease);
 }
 
 export function setAudioSourceCapabilities(

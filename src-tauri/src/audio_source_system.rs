@@ -36,6 +36,10 @@ const REMOTE_SOURCE_TIMEOUT: Duration = Duration::from_secs(20);
 const REMOTE_SOURCE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REMOTE_SOURCE_USER_AGENT: &str = "FikaMusic/0.1 audio-source-importer";
 const MAX_DIAGNOSTICS: usize = 200;
+const RELEASE_REPO: &str = "guoyue2010/lxmusic-";
+const MAX_RELEASE_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_RELEASE_ARCHIVE_ENTRIES: usize = 200;
+const RELEASE_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -322,6 +326,16 @@ pub struct AudioSourceAvailability {
     pub available: Option<bool>,
     pub latency_ms: u64,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "bindings.ts")]
+pub struct AudioSourceReleaseImport {
+    pub release: String,
+    pub imported: Vec<AudioSourceRecord>,
+    // One `<file name>: <reason>` entry per script that could not be imported.
+    pub failed: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1488,6 +1502,172 @@ pub(crate) fn prepare_remote_audio_source_import(
     })
 }
 
+type ReleaseImportOutcomes = Vec<(
+    String,
+    Result<PreparedAudioSourceImport, AudioSourceSystemError>,
+)>;
+
+/// Downloads the newest zip release of the community LX source repository and prepares
+/// every `.js` file in it. Returns the release tag and one outcome per script.
+pub(crate) fn prepare_release_audio_source_imports(
+    v8_sidecar_available: bool,
+) -> Result<(String, ReleaseImportOutcomes), AudioSourceSystemError> {
+    let (tag, bytes) = download_latest_release_archive()?;
+    Ok((tag, prepare_archive_imports(bytes, v8_sidecar_available)?))
+}
+
+fn download_latest_release_archive() -> Result<(String, Vec<u8>), AudioSourceSystemError> {
+    let package = |message: &str| AudioSourceSystemError::Package(message.to_owned());
+    let client = Client::builder()
+        .timeout(RELEASE_ARCHIVE_TIMEOUT)
+        .connect_timeout(REMOTE_SOURCE_CONNECT_TIMEOUT)
+        .https_only(true)
+        .redirect(Policy::limited(MAX_REMOTE_SOURCE_REDIRECTS))
+        .user_agent(REMOTE_SOURCE_USER_AGENT)
+        .build()
+        .map_err(|_| package("could not initialize the audio source download client"))?;
+
+    let releases: Vec<GithubRelease> = client
+        .get(format!(
+            "https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=10"
+        ))
+        .header(ACCEPT, "application/vnd.github+json")
+        .send()
+        .and_then(|response| response.error_for_status())
+        .and_then(|response| response.json())
+        .map_err(|error| {
+            AudioSourceSystemError::Package(format!("could not list GitHub releases: {error}"))
+        })?;
+    let download_prefix = format!("https://github.com/{RELEASE_REPO}/releases/download/");
+    let (tag, asset_url) = releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .find_map(|release| {
+            let asset = release.assets.into_iter().find(|asset| {
+                asset.name.to_ascii_lowercase().ends_with(".zip")
+                    && asset.browser_download_url.starts_with(&download_prefix)
+            })?;
+            Some((release.tag_name, asset.browser_download_url))
+        })
+        .ok_or_else(|| package("no zip release found in the GitHub repository"))?;
+
+    let response = client
+        .get(asset_url)
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| {
+            AudioSourceSystemError::Package(format!("could not download release {tag}: {error}"))
+        })?;
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_RELEASE_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| package("could not read the release archive"))?;
+    if bytes.len() as u64 > MAX_RELEASE_ARCHIVE_BYTES {
+        return Err(package("release archive is too large"));
+    }
+    Ok((tag, bytes))
+}
+
+fn prepare_archive_imports(
+    bytes: Vec<u8>,
+    v8_sidecar_available: bool,
+) -> Result<ReleaseImportOutcomes, AudioSourceSystemError> {
+    let package = |message: &str| AudioSourceSystemError::Package(message.to_owned());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|_| package("release archive is not a valid zip file"))?;
+    if archive.len() > MAX_RELEASE_ARCHIVE_ENTRIES {
+        return Err(package("release archive has too many entries"));
+    }
+    let mut outcomes = Vec::new();
+    for index in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(index) else {
+            continue;
+        };
+        // Chinese zip tools write GBK names without the UTF-8 flag.
+        let raw_name = entry.name_raw();
+        let full_name = std::str::from_utf8(raw_name)
+            .map(str::to_owned)
+            .unwrap_or_else(|_| encoding_rs::GBK.decode(raw_name).0.into_owned());
+        let file_name = full_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if entry.is_dir()
+            || !matches!(
+                Path::new(&file_name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("js" | "mjs" | "cjs")
+            )
+        {
+            continue;
+        }
+        let mut source = Vec::new();
+        let outcome = entry
+            .by_ref()
+            .take(MAX_SOURCE_BYTES as u64 + 1)
+            .read_to_end(&mut source)
+            .map_err(AudioSourceSystemError::from)
+            .and_then(|_| String::from_utf8(source).map_err(|_| package("script must be UTF-8")))
+            .and_then(|source| {
+                let (manifest, source, report) =
+                    prepare_import_contents(Path::new(&file_name), source, v8_sidecar_available)?;
+                Ok(PreparedAudioSourceImport {
+                    manifest,
+                    source,
+                    report,
+                    provenance: AudioSourceImportProvenance {
+                        kind: "github-release".to_owned(),
+                        source_file_name: file_name.clone(),
+                        requested_url: Some(format!("https://github.com/{RELEASE_REPO}/releases")),
+                        final_url: None,
+                    },
+                })
+            });
+        outcomes.push((file_name, outcome));
+    }
+    // A release can ship several versions of one source; they share an id and would
+    // overwrite each other, so keep only the newest (first wins on ties).
+    let version = |prepared: &PreparedAudioSourceImport| {
+        prepared.report.metadata.version.clone().unwrap_or_default()
+    };
+    let mut newest: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, (_, outcome)) in outcomes.iter().enumerate() {
+        let Ok(prepared) = outcome else { continue };
+        let kept = *newest.entry(prepared.manifest.id.clone()).or_insert(index);
+        if let Ok(kept) = &outcomes[kept].1 {
+            if natord::compare(&version(prepared), &version(kept)).is_gt() {
+                newest.insert(prepared.manifest.id.clone(), index);
+            }
+        }
+    }
+    let mut index = 0;
+    outcomes.retain(|(_, outcome)| {
+        index += 1;
+        outcome
+            .as_ref()
+            .map_or(true, |prepared| newest[&prepared.manifest.id] == index - 1)
+    });
+    Ok(outcomes)
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    draft: bool,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
 pub fn migrate_legacy_lx_plugins(
     connection: &Connection,
     plugins_dir: &Path,
@@ -2596,6 +2776,40 @@ mod tests {
     fn arithmetic_obfuscated_source() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/lx-js-sources/arithmetic-obfuscated-v1.0.0.js")
+    }
+
+    #[test]
+    fn release_archive_keeps_the_newest_version_and_reports_invalid_scripts() {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        archive.add_directory("release/", options).unwrap();
+        for (name, version) in [
+            ("音源/old.js", "v1.0"),
+            ("new.js", "v2.0"),
+            ("older.js", "v1.5"),
+        ] {
+            archive
+                .start_file(format!("release/{name}"), options)
+                .unwrap();
+            let source = fs::read_to_string(reference_source())
+                .unwrap()
+                .replace("@version v4.1", &format!("@version {version}"));
+            archive.write_all(source.as_bytes()).unwrap();
+        }
+        archive.start_file("release/bad.js", options).unwrap();
+        archive.write_all(b"not an lx source").unwrap();
+        archive.start_file("release/readme.txt", options).unwrap();
+        archive.write_all(b"ignored").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+
+        let outcomes = prepare_archive_imports(bytes, false).expect("archive should open");
+
+        let names: Vec<_> = outcomes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["new.js", "bad.js"]);
+        assert!(outcomes[0].1.is_ok());
+        assert!(outcomes[1].1.is_err());
+        assert!(prepare_archive_imports(b"nope".to_vec(), false).is_err());
     }
 
     #[test]

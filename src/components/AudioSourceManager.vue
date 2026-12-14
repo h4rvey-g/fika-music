@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleCheck,
   CircleX,
+  Download,
   Link,
   RefreshCw,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
   checkAudioSourceAvailability,
   clearAudioSourceDiagnostics,
   importAudioSource,
+  importAudioSourcesFromRelease,
   importAudioSourceUrl,
   listAudioSources,
   refreshAudioSources,
@@ -41,7 +43,7 @@ const emit = defineEmits<{
 const audioSources = ref<AudioSourceRecord[]>([]);
 const expandedSourceId = ref<string | null>(null);
 const isLoading = ref(false);
-const importMode = ref<"local" | "url" | null>(null);
+const importMode = ref<"local" | "url" | "release" | null>(null);
 const isUrlDialogOpen = ref(false);
 const sourceUrl = ref("");
 const sourceUrlError = ref<string | null>(null);
@@ -135,6 +137,35 @@ async function importFromUrl() {
     isUrlDialogOpen.value = false;
   } catch (error) {
     sourceUrlError.value = normalizeError(error);
+  } finally {
+    importMode.value = null;
+  }
+}
+
+async function importFromRelease() {
+  importMode.value = "release";
+  sourceError.value = null;
+  sourceNotice.value = null;
+  try {
+    const result = await importAudioSourcesFromRelease();
+    replaceAudioSources(await listAudioSources());
+    sourceNotice.value = t(
+      result.imported.length === 1
+        ? "Imported {count} audio source from release {release}."
+        : "Imported {count} audio sources from release {release}.",
+      {
+      count: result.imported.length,
+      release: result.release,
+      },
+    );
+    if (result.failed.length > 0) {
+      sourceError.value = t("{count} scripts were skipped: {details}", {
+        count: result.failed.length,
+        details: result.failed.join("; "),
+      });
+    }
+  } catch (error) {
+    sourceError.value = normalizeError(error);
   } finally {
     importMode.value = null;
   }
@@ -385,6 +416,21 @@ function formatTimestamp(timestamp: number) {
           @click="refreshSources"
         >
           <RefreshCw :class="{ 'animate-spin': isLoading }" :size="16" aria-hidden="true" />
+        </button>
+        <button
+          class="btn btn-sm"
+          type="button"
+          :disabled="importMode !== null"
+          @click="importFromRelease"
+        >
+          <RefreshCw
+            v-if="importMode === 'release'"
+            class="animate-spin"
+            :size="16"
+            aria-hidden="true"
+          />
+          <Download v-else :size="16" aria-hidden="true" />
+          {{ t("Import from GitHub") }}
         </button>
         <button
           class="btn btn-sm"

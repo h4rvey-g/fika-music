@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use fika_music_lib::audio_source_system::{
-    AudioSourceAvailability, AudioSourceCommandError, AudioSourceRecord,
+    AudioSourceAvailability, AudioSourceCommandError, AudioSourceRecord, AudioSourceReleaseImport,
 };
 use fika_music_lib::kugou::{
     KugouAccount, KugouPhoneLoginStart, KugouQrLoginPoll, KugouQrLoginStart,
@@ -125,6 +125,7 @@ fn generate(output_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     export_all::<PluginCommandError>(&config)?;
     export_all::<AudioSourceCommandError>(&config)?;
     export_all::<AudioSourceAvailability>(&config)?;
+    export_all::<AudioSourceReleaseImport>(&config)?;
     export_all::<NeteaseCommandError>(&config)?;
     export_all::<KugouCommandError>(&config)?;
     export_all::<PluginRecord>(&config)?;

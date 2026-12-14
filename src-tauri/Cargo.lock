@@ -1324,6 +1324,7 @@ dependencies = [
  "cipher",
  "cookie",
  "ecb",
+ "encoding_rs",
  "flate2",
  "image",
  "lofty",

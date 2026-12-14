@@ -8,6 +8,7 @@ const apiMocks = vi.hoisted(() => ({
   checkAudioSourceAvailability: vi.fn(),
   clearAudioSourceDiagnostics: vi.fn(),
   importAudioSource: vi.fn(),
+  importAudioSourcesFromRelease: vi.fn(),
   importAudioSourceUrl: vi.fn(),
   listAudioSources: vi.fn(),
   refreshAudioSources: vi.fn(),
@@ -48,6 +49,32 @@ describe("AudioSourceManager", () => {
     expect(wrapper.text()).toContain("Imported Source");
     expect(wrapper.text()).toContain("Review required");
     expect(wrapper.emitted("sourcesChanged")?.[0]).toEqual([[managerAudioSourceRecord()]]);
+    wrapper.unmount();
+  });
+
+  it("imports every source from the GitHub release and reports skipped scripts", async () => {
+    const imported = managerAudioSourceRecord({ id: "release-source", name: "Release Source" });
+    apiMocks.importAudioSourcesFromRelease.mockResolvedValue({
+      release: "V1",
+      imported: [imported],
+      failed: ["bad.js: not an LX source"],
+    });
+    apiMocks.listAudioSources
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([imported]);
+    const wrapper = mount(AudioSourceManager);
+    await flushPromises();
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("Import from GitHub"))
+      ?.trigger("click");
+    await flushPromises();
+
+    expect(apiMocks.importAudioSourcesFromRelease).toHaveBeenCalledOnce();
+    expect(wrapper.text()).toContain("Imported 1 audio source from release V1.");
+    expect(wrapper.text()).toContain("1 scripts were skipped: bad.js: not an LX source");
+    expect(wrapper.text()).toContain("Release Source");
     wrapper.unmount();
   });
 

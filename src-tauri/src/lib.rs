@@ -207,6 +207,7 @@ macro_rules! with_tauri_commands {
             refresh_audio_sources,
             import_audio_source,
             import_audio_source_url,
+            import_audio_sources_from_release,
             set_audio_source_capabilities,
             set_audio_source_enabled,
             remove_audio_source,
@@ -4264,6 +4265,44 @@ async fn import_audio_source_url(
     .await
     .map_err(|error| {
         audio_source_command_error(format!("audio source URL import task failed: {error}"))
+    })?
+}
+
+#[tauri::command]
+async fn import_audio_sources_from_release(
+    app: AppHandle,
+) -> Result<audio_source_system::AudioSourceReleaseImport, AudioSourceCommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (release, outcomes) = audio_source_system::prepare_release_audio_source_imports(
+            lx_v8_sidecar::LxV8Sidecar::is_supported_platform(),
+        )
+        .map_err(AudioSourceCommandError::from)?;
+        let state = app.state::<AppState>();
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| audio_source_lock_error("database"))?;
+        let mut registry = state
+            .audio_source_registry
+            .lock()
+            .map_err(|_| audio_source_lock_error("registry"))?;
+        let mut imported = Vec::new();
+        let mut failed = Vec::new();
+        for (file_name, outcome) in outcomes {
+            match outcome.and_then(|prepared| registry.install_prepared(&db, prepared)) {
+                Ok(record) => imported.push(record),
+                Err(error) => failed.push(format!("{file_name}: {error}")),
+            }
+        }
+        Ok(audio_source_system::AudioSourceReleaseImport {
+            release,
+            imported,
+            failed,
+        })
+    })
+    .await
+    .map_err(|error| {
+        audio_source_command_error(format!("audio source release import task failed: {error}"))
     })?
 }
 

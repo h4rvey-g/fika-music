@@ -11,6 +11,8 @@ The Audio Source Registry owns:
 
 - local `.js`, `.mjs`, and `.cjs` file import;
 - HTTP(S) URL import;
+- one-click import of every script in the newest zip release of
+  `guoyue2010/lxmusic-` on GitHub;
 - `audio-source.json` validation and source integrity checks;
 - permission review, enable/disable, removal, and diagnostics;
 - host registration of non-removable bundled Rust playback providers;
@@ -91,6 +93,17 @@ URL imports require HTTP or HTTPS. GitHub `blob` URLs are requested as raw
 content. Downloads use a 20-second timeout, follow at most five redirects,
 reject credential-bearing URLs, HTTPS-to-HTTP downgrades, HTML responses, and
 responses over 4 MiB. Query parameters are removed from persisted provenance.
+
+### GitHub release import
+
+"Import from GitHub" lists the repository's releases through the GitHub API,
+downloads the newest non-draft release's `.zip` asset (HTTPS only, at most 32 MiB
+and 200 entries), and runs each `.js`/`.mjs`/`.cjs` entry through the same analysis
+and install path as a file import. Zip names without the UTF-8 flag are decoded as
+GBK. Scripts that fail analysis are reported by file name and skipped; the rest are
+still installed. When a release ships several versions of one source (same Audio
+Source ID), only the newest `@version` is installed. Imported sources stay
+`Disabled` until the user enables them.
 
 ## Bundled Rust source
 
