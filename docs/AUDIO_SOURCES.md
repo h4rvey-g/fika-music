@@ -11,7 +11,7 @@ The Audio Source Registry owns:
 
 - local `.js`, `.mjs`, and `.cjs` file import;
 - HTTP(S) URL import;
-- one-click import of every script in the newest zip release of
+- selective import of the scripts in the newest zip release of
   `guoyue2010/lxmusic-` on GitHub;
 - `audio-source.json` validation and source integrity checks;
 - permission review, enable/disable, removal, and diagnostics;
@@ -96,14 +96,20 @@ responses over 4 MiB. Query parameters are removed from persisted provenance.
 
 ### GitHub release import
 
-"Import from GitHub" lists the repository's releases through the GitHub API,
+"Import from GitHub" lists the repository's releases through the GitHub API and
 downloads the newest non-draft release's `.zip` asset (HTTPS only, at most 32 MiB
-and 200 entries), and runs each `.js`/`.mjs`/`.cjs` entry through the same analysis
-and install path as a file import. Zip names without the UTF-8 flag are decoded as
-GBK. Scripts that fail analysis are reported by file name and skipped; the rest are
-still installed. When a release ships several versions of one source (same Audio
-Source ID), only the newest `@version` is installed. Imported sources stay
-`Disabled` until the user enables them.
+and 200 entries). Every `.js`/`.mjs`/`.cjs` entry is analyzed and shown in a
+dialog grouped by its folder inside the archive (for example 优质 / 一般), with a
+checkbox per script, a select-all checkbox per folder, and an "Installed" badge for
+sources already present. Scripts that fail analysis are listed disabled with the
+reason. Nothing is installed until the user confirms.
+
+Importing downloads the same archive again (only from the repository's release
+URL prefix) and runs the checked entries through the same analysis and install
+path as a file import. Zip names without the UTF-8 flag are decoded as GBK.
+Scripts that fail are reported by file name and the rest are still installed. If
+several checked scripts share one Audio Source ID, only the newest `@version` is
+installed. Imported sources stay `Disabled` until the user enables them.
 
 ## Bundled Rust source
 

@@ -21,6 +21,7 @@ import {
   importAudioSourcesFromRelease,
   importAudioSourceUrl,
   listAudioSources,
+  listReleaseAudioSources,
   refreshAudioSources,
   removeAudioSource,
   selectAudioSourceFile,
@@ -29,6 +30,8 @@ import {
   type AudioSourceAvailability,
   type AudioSourceDiagnostic,
   type AudioSourceRecord,
+  type AudioSourceReleaseEntry,
+  type AudioSourceReleaseListing,
 } from "../lib/audio-source-api";
 import { CHKSZ_AUDIO_SOURCE_ID } from "../lib/chksz-audio-source-api";
 import type { SourceCapability } from "../generated/bindings";
@@ -48,6 +51,11 @@ const isUrlDialogOpen = ref(false);
 const sourceUrl = ref("");
 const sourceUrlError = ref<string | null>(null);
 const sourceUrlInput = ref<HTMLInputElement | null>(null);
+const isReleaseDialogOpen = ref(false);
+const isReleaseLoading = ref(false);
+const releaseListing = ref<AudioSourceReleaseListing | null>(null);
+const releaseError = ref<string | null>(null);
+const selectedReleaseEntries = ref(new Set<string>());
 const sourceToRemove = ref<AudioSourceRecord | null>(null);
 const removeConfirmButton = ref<HTMLButtonElement | null>(null);
 const busySourceId = ref<string | null>(null);
@@ -57,6 +65,18 @@ const availabilityResults = ref<Record<string, AudioSourceAvailability>>({});
 const availabilityCheck = ref<{ audioSourceId: string; sourceId: string | null } | null>(null);
 
 const hasAudioSources = computed(() => audioSources.value.length > 0);
+const installedSourceIds = computed(() => new Set(audioSources.value.map((source) => source.id)));
+const releaseGroups = computed(() => {
+  const groups = new Map<string, AudioSourceReleaseEntry[]>();
+  for (const entry of releaseListing.value?.entries ?? []) {
+    groups.set(entry.folder, [...(groups.get(entry.folder) ?? []), entry]);
+  }
+  return [...groups].map(([folder, entries]) => ({
+    folder,
+    entries,
+    selectable: entries.filter((entry) => !entry.error),
+  }));
+});
 
 onMounted(() => {
   void loadAudioSources();
@@ -142,21 +162,69 @@ async function importFromUrl() {
   }
 }
 
-async function importFromRelease() {
+async function openReleaseDialog() {
+  isReleaseDialogOpen.value = true;
+  isReleaseLoading.value = true;
+  releaseError.value = null;
+  releaseListing.value = null;
+  selectedReleaseEntries.value = new Set();
+  try {
+    releaseListing.value = await listReleaseAudioSources();
+  } catch (error) {
+    releaseError.value = normalizeError(error);
+  } finally {
+    isReleaseLoading.value = false;
+  }
+}
+
+function closeReleaseDialog() {
+  if (importMode.value === "release") {
+    return;
+  }
+  isReleaseDialogOpen.value = false;
+}
+
+function toggleReleaseEntry(entry: string, selected: boolean) {
+  if (selected) {
+    selectedReleaseEntries.value.add(entry);
+  } else {
+    selectedReleaseEntries.value.delete(entry);
+  }
+}
+
+function releaseGroupSelection(group: { selectable: AudioSourceReleaseEntry[] }) {
+  const count = group.selectable.filter((entry) =>
+    selectedReleaseEntries.value.has(entry.entry),
+  ).length;
+  return { all: count > 0 && count === group.selectable.length, some: count > 0 };
+}
+
+function toggleReleaseGroup(group: { selectable: AudioSourceReleaseEntry[] }, selected: boolean) {
+  for (const entry of group.selectable) {
+    toggleReleaseEntry(entry.entry, selected);
+  }
+}
+
+async function importSelectedFromRelease() {
+  const listing = releaseListing.value;
+  if (!listing || selectedReleaseEntries.value.size === 0) {
+    return;
+  }
   importMode.value = "release";
+  releaseError.value = null;
   sourceError.value = null;
   sourceNotice.value = null;
   try {
-    const result = await importAudioSourcesFromRelease();
+    const result = await importAudioSourcesFromRelease(listing.archiveUrl, [
+      ...selectedReleaseEntries.value,
+    ]);
     replaceAudioSources(await listAudioSources());
+    isReleaseDialogOpen.value = false;
     sourceNotice.value = t(
       result.imported.length === 1
         ? "Imported {count} audio source from release {release}."
         : "Imported {count} audio sources from release {release}.",
-      {
-      count: result.imported.length,
-      release: result.release,
-      },
+      { count: result.imported.length, release: listing.release },
     );
     if (result.failed.length > 0) {
       sourceError.value = t("{count} scripts were skipped: {details}", {
@@ -165,7 +233,7 @@ async function importFromRelease() {
       });
     }
   } catch (error) {
-    sourceError.value = normalizeError(error);
+    releaseError.value = normalizeError(error);
   } finally {
     importMode.value = null;
   }
@@ -421,15 +489,9 @@ function formatTimestamp(timestamp: number) {
           class="btn btn-sm"
           type="button"
           :disabled="importMode !== null"
-          @click="importFromRelease"
+          @click="openReleaseDialog"
         >
-          <RefreshCw
-            v-if="importMode === 'release'"
-            class="animate-spin"
-            :size="16"
-            aria-hidden="true"
-          />
-          <Download v-else :size="16" aria-hidden="true" />
+          <Download :size="16" aria-hidden="true" />
           {{ t("Import from GitHub") }}
         </button>
         <button
@@ -523,6 +585,143 @@ function formatTimestamp(timestamp: number) {
       </form>
       <form method="dialog" class="modal-backdrop" @submit.prevent="closeUrlDialog">
         <button type="submit" :disabled="importMode === 'url'">{{ t("Close") }}</button>
+      </form>
+    </dialog>
+
+    <dialog
+      v-if="isReleaseDialogOpen"
+      open
+      class="modal"
+      aria-labelledby="audio-source-release-title"
+      @cancel.prevent="closeReleaseDialog"
+    >
+      <div class="modal-box flex max-h-[85vh] max-w-2xl flex-col">
+        <div class="flex items-center justify-between gap-3">
+          <h3 id="audio-source-release-title" class="text-base font-semibold">
+            {{ t("Import from GitHub") }}
+            <span v-if="releaseListing" class="ml-1 text-xs font-normal text-muted">
+              {{ releaseListing.release }}
+            </span>
+          </h3>
+          <button
+            class="btn btn-square btn-ghost btn-sm"
+            type="button"
+            :disabled="importMode === 'release'"
+            :aria-label="t('Close GitHub import')"
+            @click="closeReleaseDialog"
+          >
+            <X :size="17" aria-hidden="true" />
+          </button>
+        </div>
+        <div
+          v-if="isReleaseLoading"
+          role="status"
+          class="mt-4 flex items-center gap-2 text-sm text-muted"
+        >
+          <RefreshCw class="animate-spin" :size="16" aria-hidden="true" />
+          {{ t("Loading the latest release") }}
+        </div>
+        <div v-if="releaseError" role="alert" class="alert alert-error alert-soft mt-3">
+          <AlertCircle :size="18" aria-hidden="true" />
+          <span class="min-w-0 flex-1">{{ releaseError }}</span>
+          <button
+            v-if="!releaseListing"
+            class="btn btn-sm"
+            type="button"
+            :disabled="isReleaseLoading"
+            @click="openReleaseDialog"
+          >
+            {{ t("Retry") }}
+          </button>
+        </div>
+        <div v-if="releaseListing" class="mt-3 min-h-0 flex-1 space-y-4 overflow-y-auto">
+          <fieldset v-for="group in releaseGroups" :key="group.folder">
+            <legend class="w-full">
+              <label class="flex cursor-pointer items-center gap-3 py-1 text-sm font-semibold">
+                <input
+                  class="checkbox checkbox-md"
+                  type="checkbox"
+                  :checked="releaseGroupSelection(group).all"
+                  :indeterminate="
+                    releaseGroupSelection(group).some && !releaseGroupSelection(group).all
+                  "
+                  :disabled="importMode === 'release' || group.selectable.length === 0"
+                  :aria-label="
+                    t('Select all in {folder}', { folder: group.folder || t('Other') })
+                  "
+                  @change="toggleReleaseGroup(group, ($event.target as HTMLInputElement).checked)"
+                />
+                {{ group.folder || t("Other") }}
+                <span class="text-xs font-normal text-muted">{{ group.entries.length }}</span>
+              </label>
+            </legend>
+            <ul class="border border-base-300 divide-y divide-base-300">
+              <li v-for="entry in group.entries" :key="entry.entry">
+                <label
+                  class="flex items-start gap-3 px-3 py-2"
+                  :class="entry.error ? 'opacity-60' : 'cursor-pointer'"
+                >
+                  <input
+                    class="checkbox checkbox-md mt-0.5"
+                    type="checkbox"
+                    :checked="selectedReleaseEntries.has(entry.entry)"
+                    :disabled="importMode === 'release' || !!entry.error"
+                    :aria-label="t('Select {name}', { name: entry.name ?? entry.fileName })"
+                    @change="
+                      toggleReleaseEntry(entry.entry, ($event.target as HTMLInputElement).checked)
+                    "
+                  />
+                  <span class="min-w-0 flex-1">
+                    <span class="flex flex-wrap items-center gap-2 text-sm">
+                      <span class="font-medium">{{ entry.name ?? entry.fileName }}</span>
+                      <span v-if="entry.version" class="badge badge-ghost badge-sm max-w-48 truncate">
+                        {{ entry.version }}
+                      </span>
+                      <span
+                        v-if="entry.audioSourceId && installedSourceIds.has(entry.audioSourceId)"
+                        class="badge badge-success badge-soft badge-sm"
+                      >
+                        {{ t("Installed") }}
+                      </span>
+                    </span>
+                    <span v-if="entry.name" class="block truncate text-xs text-muted">{{ entry.fileName }}</span>
+                    <span v-if="entry.error" class="block text-xs text-error">
+                      {{ entry.error }}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            </ul>
+          </fieldset>
+        </div>
+        <div class="modal-action">
+          <button
+            class="btn"
+            type="button"
+            :disabled="importMode === 'release'"
+            @click="closeReleaseDialog"
+          >
+            {{ t("Cancel") }}
+          </button>
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="importMode === 'release' || selectedReleaseEntries.size === 0"
+            @click="importSelectedFromRelease"
+          >
+            <RefreshCw
+              v-if="importMode === 'release'"
+              class="animate-spin"
+              :size="16"
+              aria-hidden="true"
+            />
+            <Download v-else :size="16" aria-hidden="true" />
+            {{ t("Import {count} selected", { count: selectedReleaseEntries.size }) }}
+          </button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop" @submit.prevent="closeReleaseDialog">
+        <button type="submit" :disabled="importMode === 'release'">{{ t("Close") }}</button>
       </form>
     </dialog>
 

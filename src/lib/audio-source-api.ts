@@ -4,6 +4,7 @@ import type {
   AudioSourceAvailability,
   AudioSourceRecord,
   AudioSourceReleaseImport,
+  AudioSourceReleaseListing,
   SourceCapability,
   SourceDiagnostic,
   SourceQuality,
@@ -15,6 +16,8 @@ export type {
   AudioSourceAvailability,
   AudioSourceDiagnostic,
   AudioSourceRecord,
+  AudioSourceReleaseEntry,
+  AudioSourceReleaseListing,
   AudioSourceState,
 } from "../generated/bindings";
 
@@ -59,8 +62,15 @@ export function importAudioSourceUrl(sourceUrl: string) {
   return invoke<AudioSourceRecord>(TAURI_COMMANDS.importAudioSourceUrl, { sourceUrl });
 }
 
-export function importAudioSourcesFromRelease() {
-  return invoke<AudioSourceReleaseImport>(TAURI_COMMANDS.importAudioSourcesFromRelease);
+export function listReleaseAudioSources() {
+  return invoke<AudioSourceReleaseListing>(TAURI_COMMANDS.listReleaseAudioSources);
+}
+
+export function importAudioSourcesFromRelease(archiveUrl: string, entries: string[]) {
+  return invoke<AudioSourceReleaseImport>(TAURI_COMMANDS.importAudioSourcesFromRelease, {
+    archiveUrl,
+    entries,
+  });
 }
 
 export function setAudioSourceCapabilities(

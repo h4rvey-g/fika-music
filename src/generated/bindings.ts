@@ -18,7 +18,11 @@ export type AudioSourceDiagnostic = { code: string, level: DiagnosticLevel, sour
 
 export type AudioSourceRecord = { id: string, name: string, version: string | null, description: string | null, author: string | null, homepage: string | null, path: string, adapter: string | null, state: AudioSourceState, enabled: boolean, permissionsReviewed: boolean, declaredCapabilities: Array<SourceCapability>, grantedCapabilities: Array<SourceCapability>, sources: Array<SourceInfo>, diagnostics: Array<AudioSourceDiagnostic>, canRemove: boolean, canEnable: boolean, };
 
-export type AudioSourceReleaseImport = { release: string, imported: Array<AudioSourceRecord>, failed: Array<string>, };
+export type AudioSourceReleaseEntry = { entry: string, folder: string, fileName: string, audioSourceId: string | null, name: string | null, version: string | null, error: string | null, };
+
+export type AudioSourceReleaseImport = { imported: Array<AudioSourceRecord>, failed: Array<string>, };
+
+export type AudioSourceReleaseListing = { release: string, archiveUrl: string, entries: Array<AudioSourceReleaseEntry>, };
 
 export type AudioSourceSelectionMode = "automatic" | "manual";
 
@@ -369,6 +373,7 @@ export const TAURI_COMMANDS = {
   refreshAudioSources: "refresh_audio_sources",
   importAudioSource: "import_audio_source",
   importAudioSourceUrl: "import_audio_source_url",
+  listReleaseAudioSources: "list_release_audio_sources",
   importAudioSourcesFromRelease: "import_audio_sources_from_release",
   setAudioSourceCapabilities: "set_audio_source_capabilities",
   setAudioSourceEnabled: "set_audio_source_enabled",

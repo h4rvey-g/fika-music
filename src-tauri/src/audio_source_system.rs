@@ -331,10 +331,34 @@ pub struct AudioSourceAvailability {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "bindings.ts")]
-pub struct AudioSourceReleaseImport {
+pub struct AudioSourceReleaseListing {
     pub release: String,
+    pub archive_url: String,
+    pub entries: Vec<AudioSourceReleaseEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "bindings.ts")]
+pub struct AudioSourceReleaseEntry {
+    // Full path inside the archive; passed back to select what to import.
+    pub entry: String,
+    // Name of the containing folder, empty when the script is at the archive root.
+    pub folder: String,
+    pub file_name: String,
+    pub audio_source_id: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    // Why the script cannot be imported.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "bindings.ts")]
+pub struct AudioSourceReleaseImport {
     pub imported: Vec<AudioSourceRecord>,
-    // One `<file name>: <reason>` entry per script that could not be imported.
+    // One `<file name>: <reason>` entry per selected script that could not be imported.
     pub failed: Vec<String>,
 }
 
@@ -454,6 +478,12 @@ pub(crate) struct PreparedAudioSourceImport {
     source: String,
     report: LxJsImportReport,
     provenance: AudioSourceImportProvenance,
+}
+
+impl PreparedAudioSourceImport {
+    pub(crate) fn display_name(&self) -> &str {
+        &self.manifest.name
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1502,31 +1532,114 @@ pub(crate) fn prepare_remote_audio_source_import(
     })
 }
 
-type ReleaseImportOutcomes = Vec<(
-    String,
-    Result<PreparedAudioSourceImport, AudioSourceSystemError>,
-)>;
-
-/// Downloads the newest zip release of the community LX source repository and prepares
-/// every `.js` file in it. Returns the release tag and one outcome per script.
-pub(crate) fn prepare_release_audio_source_imports(
-    v8_sidecar_available: bool,
-) -> Result<(String, ReleaseImportOutcomes), AudioSourceSystemError> {
-    let (tag, bytes) = download_latest_release_archive()?;
-    Ok((tag, prepare_archive_imports(bytes, v8_sidecar_available)?))
+struct ReleaseScript {
+    entry: String,
+    folder: String,
+    file_name: String,
+    outcome: Result<PreparedAudioSourceImport, AudioSourceSystemError>,
 }
 
-fn download_latest_release_archive() -> Result<(String, Vec<u8>), AudioSourceSystemError> {
-    let package = |message: &str| AudioSourceSystemError::Package(message.to_owned());
-    let client = Client::builder()
+/// Downloads the newest zip release of the community LX source repository and lists
+/// the scripts in it without installing anything.
+pub(crate) fn list_release_audio_sources(
+    v8_sidecar_available: bool,
+) -> Result<AudioSourceReleaseListing, AudioSourceSystemError> {
+    let client = release_client()?;
+    let (release, archive_url) = latest_release_archive_url(&client)?;
+    let bytes = download_release_archive(&client, &archive_url)?;
+    let entries = prepare_archive_scripts(bytes, v8_sidecar_available)?
+        .into_iter()
+        .map(|script| {
+            let (prepared, error) = match script.outcome {
+                Ok(prepared) => (Some(prepared), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            AudioSourceReleaseEntry {
+                entry: script.entry,
+                folder: script.folder,
+                file_name: script.file_name,
+                audio_source_id: prepared.as_ref().map(|p| p.manifest.id.clone()),
+                name: prepared.as_ref().map(|p| p.manifest.name.clone()),
+                version: prepared.and_then(|p| p.report.metadata.version),
+                error,
+            }
+        })
+        .collect();
+    Ok(AudioSourceReleaseListing {
+        release,
+        archive_url,
+        entries,
+    })
+}
+
+/// Downloads a release archive previously returned by [`list_release_audio_sources`] and
+/// prepares only the selected entries. Failures are reported per file name.
+pub(crate) fn prepare_selected_release_imports(
+    archive_url: &str,
+    selected: &BTreeSet<String>,
+    v8_sidecar_available: bool,
+) -> Result<(Vec<PreparedAudioSourceImport>, Vec<String>), AudioSourceSystemError> {
+    let bytes = download_release_archive(&release_client()?, archive_url)?;
+    Ok(select_release_imports(
+        prepare_archive_scripts(bytes, v8_sidecar_available)?,
+        selected,
+    ))
+}
+
+fn select_release_imports(
+    mut scripts: Vec<ReleaseScript>,
+    selected: &BTreeSet<String>,
+) -> (Vec<PreparedAudioSourceImport>, Vec<String>) {
+    scripts.retain(|script| selected.contains(&script.entry));
+    let mut failed = Vec::new();
+    let mut prepared = Vec::new();
+    for script in scripts {
+        match script.outcome {
+            Ok(import) => prepared.push(import),
+            Err(error) => failed.push(format!("{}: {error}", script.file_name)),
+        }
+    }
+    // Selecting several versions of one source (same Audio Source ID) would make them
+    // overwrite each other, so keep only the newest (first wins on ties).
+    let version = |import: &PreparedAudioSourceImport| {
+        import.report.metadata.version.clone().unwrap_or_default()
+    };
+    let mut newest: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, import) in prepared.iter().enumerate() {
+        let kept = *newest.entry(import.manifest.id.clone()).or_insert(index);
+        if natord::compare(&version(import), &version(&prepared[kept])).is_gt() {
+            newest.insert(import.manifest.id.clone(), index);
+        }
+    }
+    let prepared = prepared
+        .into_iter()
+        .enumerate()
+        .filter(|(index, import)| newest[&import.manifest.id] == *index)
+        .map(|(_, import)| import)
+        .collect();
+    (prepared, failed)
+}
+
+fn release_client() -> Result<Client, AudioSourceSystemError> {
+    Client::builder()
         .timeout(RELEASE_ARCHIVE_TIMEOUT)
         .connect_timeout(REMOTE_SOURCE_CONNECT_TIMEOUT)
         .https_only(true)
         .redirect(Policy::limited(MAX_REMOTE_SOURCE_REDIRECTS))
         .user_agent(REMOTE_SOURCE_USER_AGENT)
         .build()
-        .map_err(|_| package("could not initialize the audio source download client"))?;
+        .map_err(|_| {
+            AudioSourceSystemError::Package(
+                "could not initialize the audio source download client".to_owned(),
+            )
+        })
+}
 
+fn release_download_prefix() -> String {
+    format!("https://github.com/{RELEASE_REPO}/releases/download/")
+}
+
+fn latest_release_archive_url(client: &Client) -> Result<(String, String), AudioSourceSystemError> {
     let releases: Vec<GithubRelease> = client
         .get(format!(
             "https://api.github.com/repos/{RELEASE_REPO}/releases?per_page=10"
@@ -1538,25 +1651,39 @@ fn download_latest_release_archive() -> Result<(String, Vec<u8>), AudioSourceSys
         .map_err(|error| {
             AudioSourceSystemError::Package(format!("could not list GitHub releases: {error}"))
         })?;
-    let download_prefix = format!("https://github.com/{RELEASE_REPO}/releases/download/");
-    let (tag, asset_url) = releases
+    let prefix = release_download_prefix();
+    releases
         .into_iter()
         .filter(|release| !release.draft)
         .find_map(|release| {
             let asset = release.assets.into_iter().find(|asset| {
                 asset.name.to_ascii_lowercase().ends_with(".zip")
-                    && asset.browser_download_url.starts_with(&download_prefix)
+                    && asset.browser_download_url.starts_with(&prefix)
             })?;
             Some((release.tag_name, asset.browser_download_url))
         })
-        .ok_or_else(|| package("no zip release found in the GitHub repository"))?;
+        .ok_or_else(|| {
+            AudioSourceSystemError::Package(
+                "no zip release found in the GitHub repository".to_owned(),
+            )
+        })
+}
 
+fn download_release_archive(
+    client: &Client,
+    archive_url: &str,
+) -> Result<Vec<u8>, AudioSourceSystemError> {
+    let package = |message: &str| AudioSourceSystemError::Package(message.to_owned());
+    // The URL comes back from the frontend, so only the release repository is allowed.
+    if !archive_url.starts_with(&release_download_prefix()) {
+        return Err(package("release archive URL is not allowed"));
+    }
     let response = client
-        .get(asset_url)
+        .get(archive_url)
         .send()
         .and_then(|response| response.error_for_status())
         .map_err(|error| {
-            AudioSourceSystemError::Package(format!("could not download release {tag}: {error}"))
+            AudioSourceSystemError::Package(format!("could not download the release: {error}"))
         })?;
     let mut bytes = Vec::new();
     response
@@ -1566,44 +1693,41 @@ fn download_latest_release_archive() -> Result<(String, Vec<u8>), AudioSourceSys
     if bytes.len() as u64 > MAX_RELEASE_ARCHIVE_BYTES {
         return Err(package("release archive is too large"));
     }
-    Ok((tag, bytes))
+    Ok(bytes)
 }
 
-fn prepare_archive_imports(
+fn prepare_archive_scripts(
     bytes: Vec<u8>,
     v8_sidecar_available: bool,
-) -> Result<ReleaseImportOutcomes, AudioSourceSystemError> {
+) -> Result<Vec<ReleaseScript>, AudioSourceSystemError> {
     let package = |message: &str| AudioSourceSystemError::Package(message.to_owned());
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|_| package("release archive is not a valid zip file"))?;
     if archive.len() > MAX_RELEASE_ARCHIVE_ENTRIES {
         return Err(package("release archive has too many entries"));
     }
-    let mut outcomes = Vec::new();
+    let mut scripts = Vec::new();
     for index in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(index) else {
             continue;
         };
         // Chinese zip tools write GBK names without the UTF-8 flag.
         let raw_name = entry.name_raw();
-        let full_name = std::str::from_utf8(raw_name)
+        let entry_name = std::str::from_utf8(raw_name)
             .map(str::to_owned)
             .unwrap_or_else(|_| encoding_rs::GBK.decode(raw_name).0.into_owned());
-        let file_name = full_name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        if entry.is_dir()
-            || !matches!(
-                Path::new(&file_name)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("js" | "mjs" | "cjs")
-            )
-        {
+        let mut parts = entry_name.rsplit(['/', '\\']);
+        let file_name = parts.next().unwrap_or_default().to_owned();
+        let folder = parts.next().unwrap_or_default().to_owned();
+        let is_script = matches!(
+            Path::new(&file_name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("js" | "mjs" | "cjs")
+        );
+        if entry.is_dir() || !is_script {
             continue;
         }
         let mut source = Vec::new();
@@ -1628,31 +1752,14 @@ fn prepare_archive_imports(
                     },
                 })
             });
-        outcomes.push((file_name, outcome));
+        scripts.push(ReleaseScript {
+            entry: entry_name,
+            folder,
+            file_name,
+            outcome,
+        });
     }
-    // A release can ship several versions of one source; they share an id and would
-    // overwrite each other, so keep only the newest (first wins on ties).
-    let version = |prepared: &PreparedAudioSourceImport| {
-        prepared.report.metadata.version.clone().unwrap_or_default()
-    };
-    let mut newest: BTreeMap<String, usize> = BTreeMap::new();
-    for (index, (_, outcome)) in outcomes.iter().enumerate() {
-        let Ok(prepared) = outcome else { continue };
-        let kept = *newest.entry(prepared.manifest.id.clone()).or_insert(index);
-        if let Ok(kept) = &outcomes[kept].1 {
-            if natord::compare(&version(prepared), &version(kept)).is_gt() {
-                newest.insert(prepared.manifest.id.clone(), index);
-            }
-        }
-    }
-    let mut index = 0;
-    outcomes.retain(|(_, outcome)| {
-        index += 1;
-        outcome
-            .as_ref()
-            .map_or(true, |prepared| newest[&prepared.manifest.id] == index - 1)
-    });
-    Ok(outcomes)
+    Ok(scripts)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2779,37 +2886,65 @@ mod tests {
     }
 
     #[test]
-    fn release_archive_keeps_the_newest_version_and_reports_invalid_scripts() {
+    fn release_archive_groups_by_folder_and_imports_only_the_selection() {
         use std::io::Write;
         let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         archive.add_directory("release/", options).unwrap();
         for (name, version) in [
-            ("音源/old.js", "v1.0"),
-            ("new.js", "v2.0"),
-            ("older.js", "v1.5"),
+            ("release/优质/old.js", "v1.0"),
+            ("release/一般/new.js", "v2.0"),
+            ("release/一般/older.js", "v1.5"),
+            ("release/一般/unselected.js", "v3.0"),
+            ("root.js", "v1.0"),
         ] {
-            archive
-                .start_file(format!("release/{name}"), options)
-                .unwrap();
+            archive.start_file(name, options).unwrap();
             let source = fs::read_to_string(reference_source())
                 .unwrap()
                 .replace("@version v4.1", &format!("@version {version}"));
             archive.write_all(source.as_bytes()).unwrap();
         }
-        archive.start_file("release/bad.js", options).unwrap();
+        archive.start_file("release/一般/bad.js", options).unwrap();
         archive.write_all(b"not an lx source").unwrap();
         archive.start_file("release/readme.txt", options).unwrap();
         archive.write_all(b"ignored").unwrap();
         let bytes = archive.finish().unwrap().into_inner();
 
-        let outcomes = prepare_archive_imports(bytes, false).expect("archive should open");
+        let scripts = prepare_archive_scripts(bytes, false).expect("archive should open");
 
-        let names: Vec<_> = outcomes.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["new.js", "bad.js"]);
-        assert!(outcomes[0].1.is_ok());
-        assert!(outcomes[1].1.is_err());
-        assert!(prepare_archive_imports(b"nope".to_vec(), false).is_err());
+        let listed: Vec<_> = scripts
+            .iter()
+            .map(|script| (script.folder.as_str(), script.file_name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("优质", "old.js"),
+                ("一般", "new.js"),
+                ("一般", "older.js"),
+                ("一般", "unselected.js"),
+                ("", "root.js"),
+                ("一般", "bad.js"),
+            ]
+        );
+        assert!(scripts[..5].iter().all(|script| script.outcome.is_ok()));
+        assert!(scripts[5].outcome.is_err());
+
+        let selected: BTreeSet<String> = [
+            "release/优质/old.js",
+            "release/一般/new.js",
+            "release/一般/older.js",
+            "release/一般/bad.js",
+        ]
+        .map(str::to_owned)
+        .into();
+        let (prepared, failed) = select_release_imports(scripts, &selected);
+
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].report.metadata.version.as_deref(), Some("v2.0"));
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].starts_with("bad.js: "));
+        assert!(prepare_archive_scripts(b"nope".to_vec(), false).is_err());
     }
 
     #[test]

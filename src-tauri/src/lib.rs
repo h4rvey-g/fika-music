@@ -207,6 +207,7 @@ macro_rules! with_tauri_commands {
             refresh_audio_sources,
             import_audio_source,
             import_audio_source_url,
+            list_release_audio_sources,
             import_audio_sources_from_release,
             set_audio_source_capabilities,
             set_audio_source_enabled,
@@ -4269,11 +4270,30 @@ async fn import_audio_source_url(
 }
 
 #[tauri::command]
+async fn list_release_audio_sources(
+) -> Result<audio_source_system::AudioSourceReleaseListing, AudioSourceCommandError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        audio_source_system::list_release_audio_sources(
+            lx_v8_sidecar::LxV8Sidecar::is_supported_platform(),
+        )
+        .map_err(AudioSourceCommandError::from)
+    })
+    .await
+    .map_err(|error| {
+        audio_source_command_error(format!("audio source release listing task failed: {error}"))
+    })?
+}
+
+#[tauri::command]
 async fn import_audio_sources_from_release(
     app: AppHandle,
+    archive_url: String,
+    entries: Vec<String>,
 ) -> Result<audio_source_system::AudioSourceReleaseImport, AudioSourceCommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (release, outcomes) = audio_source_system::prepare_release_audio_source_imports(
+        let (prepared, mut failed) = audio_source_system::prepare_selected_release_imports(
+            &archive_url,
+            &entries.into_iter().collect(),
             lx_v8_sidecar::LxV8Sidecar::is_supported_platform(),
         )
         .map_err(AudioSourceCommandError::from)?;
@@ -4287,18 +4307,14 @@ async fn import_audio_sources_from_release(
             .lock()
             .map_err(|_| audio_source_lock_error("registry"))?;
         let mut imported = Vec::new();
-        let mut failed = Vec::new();
-        for (file_name, outcome) in outcomes {
-            match outcome.and_then(|prepared| registry.install_prepared(&db, prepared)) {
+        for import in prepared {
+            let name = import.display_name().to_owned();
+            match registry.install_prepared(&db, import) {
                 Ok(record) => imported.push(record),
-                Err(error) => failed.push(format!("{file_name}: {error}")),
+                Err(error) => failed.push(format!("{name}: {error}")),
             }
         }
-        Ok(audio_source_system::AudioSourceReleaseImport {
-            release,
-            imported,
-            failed,
-        })
+        Ok(audio_source_system::AudioSourceReleaseImport { imported, failed })
     })
     .await
     .map_err(|error| {

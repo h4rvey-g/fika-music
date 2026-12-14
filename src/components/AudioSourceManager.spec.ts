@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   importAudioSourcesFromRelease: vi.fn(),
   importAudioSourceUrl: vi.fn(),
   listAudioSources: vi.fn(),
+  listReleaseAudioSources: vi.fn(),
   refreshAudioSources: vi.fn(),
   removeAudioSource: vi.fn(),
   selectAudioSourceFile: vi.fn(),
@@ -52,12 +53,31 @@ describe("AudioSourceManager", () => {
     wrapper.unmount();
   });
 
-  it("imports every source from the GitHub release and reports skipped scripts", async () => {
-    const imported = managerAudioSourceRecord({ id: "release-source", name: "Release Source" });
-    apiMocks.importAudioSourcesFromRelease.mockResolvedValue({
+  it("lists the GitHub release by folder and imports only the checked sources", async () => {
+    const entry = (folder: string, fileName: string, extra = {}) => ({
+      entry: `V1/${folder}/${fileName}`,
+      folder,
+      fileName,
+      audioSourceId: fileName,
+      name: `Name ${fileName}`,
+      version: "v1.0",
+      error: null,
+      ...extra,
+    });
+    apiMocks.listReleaseAudioSources.mockResolvedValue({
       release: "V1",
+      archiveUrl: "https://github.com/guoyue2010/lxmusic-/releases/download/V1/V1.zip",
+      entries: [
+        entry("优质", "a.js"),
+        entry("优质", "b.js"),
+        entry("一般", "c.js"),
+        entry("一般", "bad.js", { audioSourceId: null, name: null, error: "not an LX source" }),
+      ],
+    });
+    const imported = managerAudioSourceRecord({ id: "a.js", name: "Name a.js" });
+    apiMocks.importAudioSourcesFromRelease.mockResolvedValue({
       imported: [imported],
-      failed: ["bad.js: not an LX source"],
+      failed: ["c.js: broken"],
     });
     apiMocks.listAudioSources
       .mockResolvedValueOnce([])
@@ -71,10 +91,31 @@ describe("AudioSourceManager", () => {
       ?.trigger("click");
     await flushPromises();
 
-    expect(apiMocks.importAudioSourcesFromRelease).toHaveBeenCalledOnce();
+    const headings = wrapper.findAll("fieldset legend").map((legend) => legend.text());
+    expect(headings).toEqual(["优质 2", "一般 2"]);
+    expect(wrapper.text()).toContain("not an LX source");
+    expect(
+      wrapper.get<HTMLInputElement>('input[aria-label="Select bad.js"]').element.disabled,
+    ).toBe(true);
+    const importButton = () =>
+      wrapper.findAll("button").find((button) => button.text().includes("selected"))!;
+    expect(importButton().attributes("disabled")).toBeDefined();
+
+    await wrapper.get('input[aria-label="Select all in 优质"]').setValue(true);
+    await wrapper.get('input[aria-label="Select Name a.js"]').setValue(false);
+    await wrapper.get('input[aria-label="Select Name c.js"]').setValue(true);
+    expect(importButton().text()).toContain("Import 2 selected");
+    await importButton().trigger("click");
+    await flushPromises();
+
+    expect(apiMocks.importAudioSourcesFromRelease).toHaveBeenCalledWith(
+      "https://github.com/guoyue2010/lxmusic-/releases/download/V1/V1.zip",
+      ["V1/优质/b.js", "V1/一般/c.js"],
+    );
+    expect(wrapper.find("dialog").exists()).toBe(false);
     expect(wrapper.text()).toContain("Imported 1 audio source from release V1.");
-    expect(wrapper.text()).toContain("1 scripts were skipped: bad.js: not an LX source");
-    expect(wrapper.text()).toContain("Release Source");
+    expect(wrapper.text()).toContain("1 scripts were skipped: c.js: broken");
+    expect(wrapper.text()).toContain("Name a.js");
     wrapper.unmount();
   });
 
