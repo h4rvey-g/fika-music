@@ -448,19 +448,39 @@ fn fetch_netease_lyrics(
     client: &NeteaseMusicClient,
     candidate: &ProviderCandidate,
 ) -> Result<Option<String>, LyricsError> {
-    let response = client
-        .lyric(LyricParams {
+    let response = client.raw_eapi(
+        "https://music.163.com/api/song/lyric/v1",
+        json!({
+            "id": candidate.id, "cp": false,
+            "lv": 0, "tv": 0, "rv": 0, "kv": 0,
+            "yv": 0, "ytv": 0, "yrv": 0,
+        }),
+    );
+    netease_lyrics_with_fallback(response, || {
+        client.lyric(LyricParams {
             id: candidate.id.clone(),
             lv: Some(-1),
             tv: Some(-1),
         })
-        .map_err(|error| LyricsError::InvalidProviderData {
+    })
+}
+
+fn netease_lyrics_with_fallback(
+    response: netease_music::Result<netease_music::ApiResponse>,
+    fallback: impl FnOnce() -> netease_music::Result<netease_music::ApiResponse>,
+) -> Result<Option<String>, LyricsError> {
+    let read = |response: netease_music::Result<netease_music::ApiResponse>| {
+        let response = response.map_err(|error| LyricsError::InvalidProviderData {
             provider: NETEASE_PROVIDER_NAME,
             message: format!("lyric request failed: {error}"),
         })?;
-    validate_netease_response(&response, "lyric")?;
-
-    Ok(netease_lyric_text(&response.body))
+        validate_netease_response(&response, "lyric")?;
+        Ok(netease_lyric_text(&response.body))
+    };
+    match read(response) {
+        Ok(Some(text)) if !parse_lyrics(&text).is_empty() => Ok(Some(text)),
+        _ => read(fallback()),
+    }
 }
 
 fn netease_lyric_text(body: &Value) -> Option<String> {
@@ -2473,6 +2493,48 @@ mod tests {
                 duration_seconds: Some(180.0),
             }]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the live NetEase lyric service"]
+    fn live_netease_lyrics_should_return_word_timings() {
+        let client = NeteaseMusicClient::builder()
+            .timeout(NETWORK_PROVIDER_TIMEOUT)
+            .build()
+            .expect("NetEase client should initialize");
+        let candidate = query_provider_candidate(&query(), "185924");
+        let text = fetch_netease_lyrics(&client, &candidate)
+            .expect("NetEase lyrics request should succeed")
+            .expect("the track should have lyrics");
+
+        assert!(parse_lyrics(&text)
+            .iter()
+            .any(|line| !line.words.is_empty()));
+    }
+
+    #[test]
+    fn netease_lyrics_should_fall_back_when_v1_fails_or_returns_no_usable_lyrics() {
+        let response = |body| netease_music::ApiResponse {
+            status: 200,
+            code: None,
+            body,
+            raw: Default::default(),
+            cookies: Vec::new(),
+        };
+        for body in [
+            json!({ "code": 502 }),
+            json!({ "code": 200 }),
+            json!({ "code": 200, "lrc": { "lyric": "[ar:Artist]" } }),
+        ] {
+            let lyrics = netease_lyrics_with_fallback(Ok(response(body)), || {
+                Ok(response(
+                    json!({ "code": 200, "lrc": { "lyric": "[00:01.00]Legacy" } }),
+                ))
+            })
+            .expect("legacy lyrics should still load");
+
+            assert_eq!(lyrics.as_deref(), Some("[00:01.00]Legacy"));
+        }
     }
 
     #[test]

@@ -13,8 +13,8 @@ use crate::source_runtime::{
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use netease_music::{
-    ApiResponse, NeteaseMusicClient, PlaylistDetailParams, SearchParams, SearchSuggestParams,
-    SongDetailParams, SongQualityLevel, SongUrlV1Params, UserPlaylistParams,
+    ApiResponse, NeteaseMusicClient, SearchParams, SearchSuggestParams, SongDetailParams,
+    SongQualityLevel, SongUrlV1Params, UserPlaylistParams,
 };
 use qrcode::render::svg;
 use qrcode::QrCode;
@@ -48,6 +48,9 @@ const API_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 // Playlist detail responses can include every track id and embedded track metadata.
 const MAX_PLAYLIST_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const USER_PLAYLIST_PAGE_SIZE: u32 = 100;
+// shortcut: cap the full scan at 20 pages; expose pagination if larger libraries need support.
+const MAX_USER_PLAYLIST_PAGES: u32 = 20;
 const PLAYLIST_TRACK_BATCH_SIZE: usize = 500;
 const MAX_PLAYLIST_TRACK_CONCURRENCY: usize = 4;
 const MAX_AUDIT_RECORDS: u32 = 200;
@@ -1250,14 +1253,9 @@ impl NeteaseProviderBridge for NeteaseServiceBridge {
     ) -> Result<SourceSearchResponse, NeteaseBridgeError> {
         validate_netease_playlist_id(&playlist.id)?;
         let client = new_client()?;
-        let body = checked_playlist_body(
-            client
-                .playlist_detail(PlaylistDetailParams {
-                    id: playlist.id.clone(),
-                    s: Some(8),
-                })
-                .map_err(|error| bridge_failure("read public playlist", error))?,
-        )?;
+        let body = request_playlist_detail(&client, &playlist.id, 8)
+            .map_err(|error| bridge_failure("read public playlist", error))
+            .and_then(checked_playlist_body)?;
         let playlist_json = body.get("playlist").unwrap_or(&body);
         let ids = playlist_track_ids(playlist_json);
         let total = ids.len();
@@ -1319,26 +1317,17 @@ impl NeteaseProviderBridge for NeteaseServiceBridge {
     fn playlists(&self, account_ref: &str) -> Result<Vec<SourcePlaylist>, NeteaseBridgeError> {
         let account = self.account(account_ref)?;
         let client = self.client_for_account(account_ref)?;
-        let result = client
-            .user_playlist(UserPlaylistParams {
-                uid: account.user_id.clone(),
-                limit: Some(100),
-                offset: Some(0),
-            })
-            .map_err(|error| bridge_failure("list playlists", error))
-            .and_then(|response| checked_body(response, "list playlists"));
-        let body = self.account_result(account_ref, result)?;
-        let playlists = body
-            .get("playlist")
-            .and_then(JsonValue::as_array)
-            .ok_or_else(|| NeteaseBridgeError::InvalidResponse {
-                operation: "list playlists",
-                message: "response did not include playlists".to_owned(),
-            })?;
-        Ok(playlists
-            .iter()
-            .filter_map(|playlist| playlist_from_json(playlist, &account.user_id))
-            .collect())
+        let result = collect_user_playlists(&account.user_id, |offset| {
+            client
+                .user_playlist(UserPlaylistParams {
+                    uid: account.user_id.clone(),
+                    limit: Some(USER_PLAYLIST_PAGE_SIZE),
+                    offset: Some(offset),
+                })
+                .map_err(|error| bridge_failure("list playlists", error))
+                .and_then(|response| checked_body(response, "list playlists"))
+        });
+        self.account_result(account_ref, result)
     }
 
     fn playlist(
@@ -1525,11 +1514,7 @@ fn radar_recommendations(
         .and_then(|response| checked_body(response, "find private radar"))?;
     let playlist_id = private_radar_playlist_id(&resources)
         .unwrap_or_else(|| PRIVATE_RADAR_PLAYLIST_ID.to_owned());
-    let body = client
-        .playlist_detail(PlaylistDetailParams {
-            id: playlist_id,
-            s: Some(0),
-        })
+    let body = request_playlist_detail(client, &playlist_id, 0)
         .map_err(|error| bridge_failure("read private radar", error))
         .and_then(checked_playlist_body)?;
     let playlist = body.get("playlist").unwrap_or(&body);
@@ -1617,11 +1602,7 @@ impl NeteaseServiceBridge {
         playlist_id: &str,
         client: &NeteaseMusicClient,
     ) -> Result<JsonValue, NeteaseBridgeError> {
-        let result = client
-            .playlist_detail(PlaylistDetailParams {
-                id: playlist_id.to_owned(),
-                s: Some(8),
-            })
+        let result = request_playlist_detail(client, playlist_id, 8)
             .map_err(|error| bridge_failure("read playlist", error))
             .and_then(checked_playlist_body);
         self.account_result(account_ref, result)
@@ -2445,6 +2426,18 @@ fn phone_verification_challenge(
     })
 }
 
+fn request_playlist_detail(
+    client: &NeteaseMusicClient,
+    playlist_id: &str,
+    subscriber_count: u8,
+) -> netease_music::Result<ApiResponse> {
+    // The crate's playlist_detail routes through /api/linux/forward, which returns 502.
+    client.raw_weapi(
+        "https://music.163.com/weapi/v3/playlist/detail",
+        json!({ "id": playlist_id, "n": "100000", "s": subscriber_count.to_string() }),
+    )
+}
+
 fn checked_playlist_body(response: ApiResponse) -> Result<JsonValue, NeteaseBridgeError> {
     checked_body_with_limit(response, "read playlist", MAX_PLAYLIST_RESPONSE_BYTES)
 }
@@ -2789,6 +2782,45 @@ fn remote_track_from_json(value: &JsonValue) -> Option<RemoteTrack> {
             .and_then(|disc| disc.parse().ok()),
         platform_ids,
         raw_info,
+    })
+}
+
+fn collect_user_playlists(
+    account_user_id: &str,
+    mut fetch_page: impl FnMut(u32) -> Result<JsonValue, NeteaseBridgeError>,
+) -> Result<Vec<SourcePlaylist>, NeteaseBridgeError> {
+    let mut playlists = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    for page in 0..MAX_USER_PLAYLIST_PAGES {
+        // NetEase can return an extra row; offsets still advance by the requested limit.
+        let body = fetch_page(page * USER_PLAYLIST_PAGE_SIZE)?;
+        let values = body
+            .get("playlist")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| NeteaseBridgeError::InvalidResponse {
+                operation: "list playlists",
+                message: "response did not include playlists".to_owned(),
+            })?;
+        let previous_len = playlists.len();
+        playlists.extend(
+            values
+                .iter()
+                .filter_map(|value| playlist_from_json(value, account_user_id))
+                .filter(|playlist| seen_ids.insert(playlist.id.clone())),
+        );
+        if body.get("more").and_then(JsonValue::as_bool) != Some(true) {
+            return Ok(playlists);
+        }
+        if playlists.len() == previous_len {
+            return Err(NeteaseBridgeError::InvalidResponse {
+                operation: "list playlists",
+                message: "response indicated more playlists but returned no new entries".to_owned(),
+            });
+        }
+    }
+    Err(NeteaseBridgeError::InvalidResponse {
+        operation: "list playlists",
+        message: format!("response exceeded the {MAX_USER_PLAYLIST_PAGES}-page limit"),
     })
 }
 
@@ -3924,6 +3956,28 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the live NetEase playlist service"]
+    fn live_playlist_should_return_public_tracks() {
+        let bridge = NeteaseServiceBridge::with_credentials(
+            test_database(),
+            Arc::new(DefaultSourceHost::new(Duration::from_secs(10), 1024)),
+            Arc::new(MemoryCredentialStore::default()),
+        )
+        .expect("test bridge should initialize");
+        let playlist = SourceEntityRef {
+            id: "3778678".to_owned(),
+            platform_ids: BTreeMap::new(),
+            raw_info: json!({}),
+        };
+
+        let page = bridge
+            .public_playlist_tracks(&playlist, 1, 10)
+            .expect("live NetEase public playlist should load");
+
+        assert_eq!(page.list.len(), 10);
+    }
+
+    #[test]
     fn private_radar_parser_should_find_the_personalized_playlist_by_name() {
         let playlist_id = private_radar_playlist_id(&json!({
             "recommend": [{
@@ -4075,6 +4129,43 @@ mod tests {
                 }],
             }
         );
+    }
+
+    #[test]
+    fn user_playlists_should_follow_more_and_keep_first_occurrence_of_each_playlist() {
+        let playlists = collect_user_playlists("42", |offset| {
+            let (ids, more) = match offset {
+                0 => (1..=101, true),
+                100 => (101..=103, false),
+                _ => panic!("unexpected playlist offset {offset}"),
+            };
+            let page: Vec<_> = ids
+                .map(|id| json!({ "id": id, "name": format!("Playlist {id}") }))
+                .collect();
+            Ok(json!({ "playlist": page, "more": more }))
+        })
+        .expect("both pages should load");
+
+        assert_eq!(
+            playlists
+                .into_iter()
+                .map(|playlist| playlist.id)
+                .collect::<Vec<_>>(),
+            (1..=103).map(|id| id.to_string()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn user_playlists_should_reject_a_repeating_page_that_claims_more() {
+        let result = collect_user_playlists("42", |offset| {
+            assert!(offset <= 100, "a repeating page should stop pagination");
+            Ok(json!({ "playlist": [{ "id": 1, "name": "Playlist" }], "more": true }))
+        });
+
+        assert!(matches!(
+            result,
+            Err(NeteaseBridgeError::InvalidResponse { .. })
+        ));
     }
 
     #[test]
