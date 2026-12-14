@@ -33,3 +33,12 @@ diff --git a/app/build.gradle.kts b/app/build.gradle.kts
              isMinifyEnabled = true
              proguardFiles(
                  *fileTree(".") { include("**/*.pro") }
+@@ -56,3 +74,8 @@
++// Build the APK variants in the same task graph so they share the AAB's per-ABI Rust tasks.
++tasks.matching { it.name == "bundleUniversalRelease" }.configureEach {
++    dependsOn("assembleArm64Release", "assembleArmRelease", "assembleX86Release", "assembleX86_64Release")
++}
++
+ rust {
+     rootDirRel = "../../../"
+ }

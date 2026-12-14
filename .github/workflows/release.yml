@@ -9,7 +9,7 @@ on:
       - .github/workflows/release.yml
       - package.json
       - package-lock.json
-      - scripts/android-signing.patch
+      - scripts/android-release.patch
       - src-tauri/Cargo.toml
       - src-tauri/Cargo.lock
       - src-tauri/icons/**
@@ -393,7 +393,7 @@ jobs:
       - name: Initialize Android project
         run: npm run tauri android init -- --ci --skip-targets-install
 
-      - name: Configure Android signing
+      - name: Configure Android release build and signing
         shell: bash
         env:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -404,7 +404,7 @@ jobs:
 
           git apply \
             --directory=src-tauri/gen/android \
-            scripts/android-signing.patch
+            scripts/android-release.patch
 
           keystore="$RUNNER_TEMP/android-release.jks"
           printf '%s' "$ANDROID_KEY_BASE64" | base64 --decode > "$keystore"
@@ -419,19 +419,8 @@ jobs:
           } > "$properties"
           chmod 600 "$properties"
 
-      # Keep dist unchanged between Tauri invocations so Cargo can reuse every ABI build.
-      - name: Build frontend for Android
-        run: npm run build
-
-      - name: Build signed Android app bundle
-        run: >-
-          npm run tauri android build -- --ci --aab
-          --config '{"build":{"beforeBuildCommand":""}}'
-
-      - name: Build signed per-ABI Android APKs
-        run: >-
-          npm run tauri android build -- --ci --apk --split-per-abi
-          --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Build signed Android AAB and per-ABI APKs
+        run: npm run tauri android build -- --ci --aab
 
       - name: Verify and stage Android bundles
         id: android-bundles

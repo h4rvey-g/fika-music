@@ -24,19 +24,25 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Audit dependencies
+        run: npm audit
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.1
           components: clippy,rustfmt
 
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
-
-      - name: Install frontend dependencies
-        run: npm ci
 
       - name: Check generated TypeScript bindings
         run: npm run bindings:check
@@ -44,17 +50,11 @@ jobs:
       - name: Validate bundled Plugin contracts
         run: npm run plugins:check
 
-      - name: Audit dependencies
-        run: npm audit
-
       - name: Test frontend
         run: npm test
 
       - name: Build frontend
         run: npm run build
-
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 
       - name: Lint Rust
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
