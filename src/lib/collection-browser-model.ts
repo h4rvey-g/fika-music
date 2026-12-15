@@ -44,8 +44,6 @@ export type CollectionAlbumGroup = {
   albumArtist: string | null;
   year: number | null;
   tracks: CollectionTrackView[];
-  totalTracks: number;
-  totalDurationSeconds: number;
   isUngrouped: boolean;
   localAlbumGroupId: string | null;
   coverUrl: string | null;
@@ -58,7 +56,6 @@ export const COLLECTION_COLUMN_DEFINITIONS: ReadonlyArray<CollectionColumnDefini
   { id: "album", label: "Album", sortField: "album" },
   { id: "albumArtist", label: "Album artist", sortField: "albumArtist" },
   { id: "genre", label: "Genre", sortField: "genre" },
-  { id: "year", label: "Year", sortField: "year", numeric: true },
   { id: "codec", label: "Codec", sortField: "codec" },
   { id: "bitrateKbps", label: "Bitrate", sortField: "bitrateKbps", numeric: true },
   { id: "sampleRateHz", label: "Sample rate", sortField: "sampleRateHz", numeric: true },
@@ -118,11 +115,6 @@ export function buildCollectionAlbumGroups(
       albumArtist: representative.albumArtist || representative.artist,
       year: representativeYear(allTracks),
       tracks,
-      totalTracks: allTracks.length,
-      totalDurationSeconds: allTracks.reduce(
-        (total, track) => total + (track.durationSeconds ?? 0),
-        0,
-      ),
       isUngrouped: !representative.album,
       localAlbumGroupId: representative.album
         ? allTracks.find((track) => track.item.localAlbumGroupId)?.item.localAlbumGroupId ?? null
@@ -208,7 +200,6 @@ export function displayCollectionTrackValue(
     case "album": return track.album || t("Unknown album");
     case "albumArtist": return track.albumArtist || "";
     case "genre": return track.genre || "";
-    case "year": return track.year?.toString() ?? "";
     case "codec": return track.codec || "";
     case "bitrateKbps": return track.bitrateKbps ? `${track.bitrateKbps} kbps` : "";
     case "sampleRateHz": return track.sampleRateHz ? formatSampleRate(track.sampleRateHz) : "";

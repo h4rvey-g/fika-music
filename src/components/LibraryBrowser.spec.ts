@@ -504,6 +504,7 @@ describe("LibraryBrowser", () => {
 
     const firstAlbum = wrapper.get("#library-row-0");
     expect(firstAlbum.text()).toContain("叶惠美");
+    expect(firstAlbum.get(".ml-auto").text()).toBe("2003");
     await firstAlbum.trigger("click");
     await firstAlbum.trigger("dblclick");
     await flushPromises();

@@ -11,7 +11,6 @@ export type LibraryColumnId =
   | "album"
   | "albumArtist"
   | "genre"
-  | "year"
   | "codec"
   | "bitrateKbps"
   | "sampleRateHz"
@@ -50,7 +49,6 @@ export const LIBRARY_COLUMN_DEFAULTS: ReadonlyArray<LibraryColumnPreference> = [
   { id: "artist", visible: true, width: 140 },
   { id: "album", visible: false, width: 180 },
   { id: "trackNumber", visible: true, width: 56 },
-  { id: "year", visible: false, width: 62 },
   { id: "durationSeconds", visible: true, width: 68 },
   { id: "rating", visible: true, width: 92 },
   { id: "playCount", visible: true, width: 70 },
@@ -92,7 +90,6 @@ const sortFields = new Set<LibrarySortField>([
   "album",
   "albumArtist",
   "genre",
-  "year",
   "codec",
   "bitrateKbps",
   "sampleRateHz",

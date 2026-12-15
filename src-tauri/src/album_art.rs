@@ -1891,6 +1891,7 @@ fn unique_highest_recording(recordings: &[MbRecording]) -> Option<&MbRecording> 
 fn downloaded_metadata(recording: &MbRecording) -> DownloadedMetadata {
     let artist = credit_name(&recording.artist_credit);
     let release = preferred_release(&recording.releases);
+    let group = release.and_then(|release| release.release_group.as_ref());
     let medium_and_track = release.and_then(|release| {
         release
             .media
@@ -1911,7 +1912,10 @@ fn downloaded_metadata(recording: &MbRecording) -> DownloadedMetadata {
             .filter(|value| !value.is_empty())
             .or(Some(artist)),
         genre,
-        year: release.and_then(|release| year_from_date(release.date.as_deref())),
+        year: release
+            .and_then(|release| year_from_date(release.date.as_deref()))
+            .or_else(|| group.and_then(|group| year_from_date(group.first_release_date.as_deref())))
+            .or_else(|| year_from_date(recording.first_release_date.as_deref())),
         track_number: medium_and_track
             .and_then(|(_, track)| parse_track_number(&track.number))
             .or_else(|| {
@@ -1922,9 +1926,7 @@ fn downloaded_metadata(recording: &MbRecording) -> DownloadedMetadata {
                 })
             }),
         disc_number: medium_and_track.and_then(|(medium, _)| i64::try_from(medium.position).ok()),
-        release_group_id: release
-            .and_then(|release| release.release_group.as_ref())
-            .map(|group| group.id.clone()),
+        release_group_id: group.map(|group| group.id.clone()),
     }
 }
 
@@ -2084,6 +2086,8 @@ struct MbTracklistMedium {
 struct MbRecording {
     id: String,
     title: String,
+    #[serde(default, rename = "first-release-date")]
+    first_release_date: Option<String>,
     #[serde(default)]
     score: Value,
     #[serde(default, rename = "artist-credit")]
@@ -2115,6 +2119,8 @@ struct MbRelease {
 #[derive(Debug, Deserialize)]
 struct MbReleaseGroupReference {
     id: String,
+    #[serde(default, rename = "first-release-date")]
+    first_release_date: Option<String>,
     #[serde(default, rename = "primary-type")]
     primary_type: Option<String>,
     #[serde(default, rename = "secondary-types")]
@@ -2393,6 +2399,7 @@ mod tests {
                 tag.artist().as_deref().map(str::to_owned),
                 tag.album().as_deref().map(str::to_owned),
                 tag.get_string(ItemKey::AlbumArtist).map(str::to_owned),
+                tag.date().map(|date| date.year),
                 tag.track(),
                 tag.disk(),
             ),
@@ -2401,10 +2408,41 @@ mod tests {
                 Some("New artist".to_owned()),
                 Some("New album".to_owned()),
                 Some("New album artist".to_owned()),
+                Some(2024),
                 Some(2),
                 Some(1),
             ),
         );
+    }
+
+    #[test]
+    fn musicbrainz_recording_should_supply_year_when_release_is_undated() {
+        let recording: MbRecording = serde_json::from_value(serde_json::json!({
+            "id": "recording",
+            "title": "Track title",
+            "first-release-date": "2003-07-31",
+            "releases": [{ "id": "release", "title": "Album title" }]
+        }))
+        .expect("MusicBrainz fixture should parse");
+
+        assert_eq!(downloaded_metadata(&recording).year, Some(2003));
+    }
+
+    #[test]
+    fn musicbrainz_recording_should_prefer_album_year_over_recording_year() {
+        let recording: MbRecording = serde_json::from_value(serde_json::json!({
+            "id": "recording",
+            "title": "Track title",
+            "first-release-date": "2003",
+            "releases": [{
+                "id": "release",
+                "title": "Album title",
+                "release-group": { "id": "album", "first-release-date": "2004" }
+            }]
+        }))
+        .expect("MusicBrainz fixture should parse");
+
+        assert_eq!(downloaded_metadata(&recording).year, Some(2004));
     }
 
     #[test]
@@ -2418,6 +2456,7 @@ mod tests {
                 "artist": { "name": "Track artist", "aliases": [] }
             }],
             "tags": [{ "name": "Pop", "count": 12 }],
+            "first-release-date": "2020",
             "releases": [{
                 "id": "383be31c-37a0-4e08-8cda-cbcbbc587ae5",
                 "title": "Album title",

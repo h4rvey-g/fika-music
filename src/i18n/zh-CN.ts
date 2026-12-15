@@ -377,7 +377,6 @@ export const ZH_CN_MESSAGES: Readonly<Record<string, string>> = {
   "{downloaded} of {total} active": "活动任务：{downloaded} / {total}",
   "{hours} hr {minutes} min": "{hours} 小时 {minutes} 分钟",
   "{local} local · {online} online": "{local} 首本地歌曲 · {online} 首在线歌曲",
-  "{matched} / {total} matched": "已匹配 {matched} / {total}",
   "{name} connected.": "{name} 已连接。",
   "{name} disconnected.": "{name} 已断开连接。",
   "{name} imported.": "已导入 {name}。",

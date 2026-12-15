@@ -121,6 +121,7 @@ describe("CollectionBrowser", () => {
       expect.stringContaining("Online Song"),
     ]);
     expect(wrapper.findAll("[data-album-row]")).toHaveLength(1);
+    expect(wrapper.get("[data-album-row] .ml-auto").text()).toBe("2024");
     expect(wrapper.findAll('[role="radiogroup"]')).toHaveLength(1);
 
     await wrapper.get('[data-collection-item-id="item-online"]').trigger("dblclick");

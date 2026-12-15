@@ -1410,13 +1410,6 @@ defineExpose({
                   {{ group.title || t("Ungrouped tracks") }}
                 </span>
                 <span
-                  v-if="group.year"
-                  class="shrink-0 tabular-nums"
-                  :class="isGroupSelected(group) ? 'text-neutral-content' : 'text-muted'"
-                >
-                  {{ group.year }}
-                </span>
-                <span
                   v-if="coverResult(group)?.status === 'failed' && !coverResult(group)?.failedTracks"
                   class="shrink-0 text-error"
                   :title="coverResult(group)?.message || t('Album cover lookup failed')"
@@ -1440,19 +1433,19 @@ defineExpose({
                 >
                   <Info :size="16" aria-hidden="true" />
                 </button>
+                <span
+                  v-if="group.year"
+                  class="ml-auto shrink-0 tabular-nums"
+                  :class="isGroupSelected(group) ? 'text-neutral-content' : 'text-muted'"
+                >
+                  {{ group.year }}
+                </span>
               </div>
               <div
-                class="mt-0.5 flex min-w-0 items-center gap-2"
+                class="mt-0.5 truncate"
                 :class="isGroupSelected(group) ? 'text-neutral-content' : 'text-muted'"
               >
-                <span class="truncate">{{ group.albumArtist || (group.isUngrouped ? t('Missing album metadata') : t('Unknown artist')) }}</span>
-                <span class="shrink-0">&middot;</span>
-                <span class="shrink-0 tabular-nums">
-                  {{ group.tracks.length === group.totalTracks
-                    ? t("{count} tracks", { count: group.totalTracks })
-                    : t("{matched} / {total} matched", { matched: group.tracks.length, total: group.totalTracks }) }}
-                </span>
-                <span class="hidden shrink-0 sm:inline">&middot; {{ formatCollectionLongDuration(group.totalDurationSeconds) }}</span>
+                {{ group.albumArtist || (group.isUngrouped ? t('Missing album metadata') : t('Unknown artist')) }}
               </div>
             </div>
           </div>

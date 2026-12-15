@@ -12,6 +12,7 @@ describe("library preferences", () => {
     const preferences = parseLibraryPreferences({
       columns: [
         { id: "artist", visible: true, width: 200 },
+        { id: "year", visible: true, width: 62 },
         { id: "title", visible: true, width: 300 },
       ],
       searchFields: ["artist"],

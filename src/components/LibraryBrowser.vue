@@ -107,7 +107,6 @@ const columnDefinitions: ReadonlyArray<ColumnDefinition> = [
   { id: "album", label: "Album", sortField: "album" },
   { id: "albumArtist", label: "Album artist", sortField: "albumArtist" },
   { id: "genre", label: "Genre", sortField: "genre" },
-  { id: "year", label: "Year", sortField: "year", numeric: true },
   { id: "codec", label: "Codec", sortField: "codec" },
   { id: "bitrateKbps", label: "Bitrate", sortField: "bitrateKbps", numeric: true },
   { id: "sampleRateHz", label: "Sample rate", sortField: "sampleRateHz", numeric: true },
@@ -1483,7 +1482,6 @@ function displayValue(track: LocalTrack, columnId: LibraryColumnId) {
     case "album": return track.album || t("Unknown album");
     case "albumArtist": return track.albumArtist || "";
     case "genre": return track.genre || "";
-    case "year": return track.year?.toString() ?? "";
     case "codec": return track.codec || "";
     case "bitrateKbps": return track.bitrateKbps ? `${track.bitrateKbps} kbps` : "";
     case "sampleRateHz": return track.sampleRateHz ? formatSampleRate(track.sampleRateHz) : "";
@@ -1907,13 +1905,6 @@ defineExpose({
                   {{ row.item.group.title || t("Ungrouped tracks") }}
                 </span>
                 <span
-                  v-if="row.item.group.year"
-                  class="shrink-0 tabular-nums"
-                  :class="isGroupSelected(row.item.group) ? 'text-neutral-content' : 'text-muted'"
-                >
-                  {{ row.item.group.year }}
-                </span>
-                <span
                   v-if="coverFor(row.item.group.id)?.status === 'failed' && !coverFor(row.item.group.id)?.failedTracks"
                   class="shrink-0 text-error"
                   :title="coverFor(row.item.group.id)?.message || t('Album cover lookup failed')"
@@ -1937,19 +1928,19 @@ defineExpose({
                 >
                   <Info :size="16" aria-hidden="true" />
                 </button>
+                <span
+                  v-if="row.item.group.year"
+                  class="ml-auto shrink-0 tabular-nums"
+                  :class="isGroupSelected(row.item.group) ? 'text-neutral-content' : 'text-muted'"
+                >
+                  {{ row.item.group.year }}
+                </span>
               </div>
               <div
-                class="mt-0.5 flex min-w-0 items-center gap-2"
+                class="mt-0.5 truncate"
                 :class="isGroupSelected(row.item.group) ? 'text-neutral-content' : 'text-muted'"
               >
-                <span class="truncate">{{ row.item.group.albumArtist || (row.item.group.isUngrouped ? t('Missing album metadata') : t('Unknown artist')) }}</span>
-                <span class="shrink-0">·</span>
-                <span class="shrink-0 tabular-nums">
-                  {{ row.item.group.matchedTracks === row.item.group.totalTracks
-                    ? t("{count} tracks", { count: row.item.group.totalTracks })
-                    : t("{matched} / {total} matched", { matched: row.item.group.matchedTracks, total: row.item.group.totalTracks }) }}
-                </span>
-                <span class="hidden shrink-0 sm:inline">· {{ formatLongDuration(row.item.group.totalDurationSeconds) }}</span>
+                {{ row.item.group.albumArtist || (row.item.group.isUngrouped ? t('Missing album metadata') : t('Unknown artist')) }}
               </div>
             </div>
           </div>
