@@ -221,6 +221,43 @@ describe("LibraryBrowser", () => {
     expect(wrapper.text()).toContain("2 tracks");
   });
 
+  it("filters by album without replacing the saved search scope", async () => {
+    const wrapper = mountLibrary();
+    await flushPromises();
+    expect(wrapper.get('summary[aria-label="Search fields"]').text()).toBe("");
+    await wrapper.get('#library-row-0 button[title="叶惠美"]').trigger("click");
+    await vi.advanceTimersByTimeAsync(130);
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("query_local_library", {
+      request: expect.objectContaining({ search: "叶惠美", searchFields: ["album"] }),
+    });
+    await wrapper.get('[aria-label="Clear library search"]').trigger("click");
+    await vi.advanceTimersByTimeAsync(130);
+    expect(wrapper.get('summary[aria-label="Search fields"]').text()).toBe("");
+  });
+
+  it("uses the selected density for both virtual tracks and albums", async () => {
+    const wrapper = mountLibrary();
+    await flushPromises();
+    for (const [label, size] of [["Compact", 28], ["Comfortable", 44], ["Standard", 36]] as const) {
+      await wrapper.findAll("button").find((button) => button.text() === label)!.trigger("click");
+      expect(wrapper.get<HTMLElement>("#library-row-0").element.style.height).toBe(`${size * 2}px`);
+      expect(wrapper.get<HTMLElement>("#library-row-2").element.style.height).toBe(`${size}px`);
+    }
+  });
+
+  it("collapses unloaded albums through the query, then restores expanded mode", async () => {
+    const wrapper = mountLibrary();
+    await flushPromises();
+    await wrapper.findAll("button").find((button) => button.text() === "Collapse all albums")!.trigger("click");
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("query_local_library", {
+      request: expect.objectContaining({ expandedGroupIds: [] }),
+    });
+    await flushPromises();
+    expect(wrapper.findAll('[aria-label="Expand album"]')).toHaveLength(2);
+    await wrapper.findAll("button").find((button) => button.text() === "Expand all albums")!.trigger("click");
+    expect(wrapper.findAll('[aria-label="Collapse album"]')).toHaveLength(2);
+  });
+
   it("persists a rating selected from the rating column", async () => {
     const wrapper = mountLibrary();
     await flushPromises();

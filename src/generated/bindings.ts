@@ -54,7 +54,7 @@ export type LibraryPlaybackQueue = { queueId: string, total: number, currentInde
 
 export type LibraryQueryPage = { snapshotId: string, total: number, libraryTotal: number, totalDurationSeconds: number, needsReindex: boolean, groupTotal: number, virtualTotal: number, offset: number, items: Array<LibraryViewItem>, };
 
-export type LibraryQueryRequest = { search: string, searchFields: Array<LibraryTextField>, sortField: LibrarySortField, sortDirection: LibrarySortDirection, collapsedGroupIds: Array<string>, };
+export type LibraryQueryRequest = { search: string, searchFields: Array<LibraryTextField>, sortField: LibrarySortField, sortDirection: LibrarySortDirection, collapsedGroupIds: Array<string>, expandedGroupIds?: Array<string>, };
 
 export type LibraryQueueTrack = { index: number, track: LocalTrack, };
 
@@ -74,7 +74,7 @@ export type LibraryViewItem = { index: number, kind: LibraryViewItemKind, group:
 
 export type LibraryViewItemKind = "albumHeader" | "albumContinuation" | "track";
 
-export type LibraryViewRange = { snapshotId: string, offset: number, items: Array<LibraryViewItem>, };
+export type LibraryViewRange = { leadingHeader: LibraryViewItem | null, snapshotId: string, offset: number, items: Array<LibraryViewItem>, };
 
 export type LocalTrack = { id: number, filePath: string, fileName: string, title: string, artist: string | null, album: string | null, albumArtist: string | null, genre: string | null, year: number | null, codec: string | null, bitrateKbps: number | null, sampleRateHz: number | null, durationSeconds: number | null, trackNumber: number | null, discNumber: number | null, fileSizeBytes: number, modifiedAt: number | null, indexedAt: number, playCount: number, rating: number, };
 

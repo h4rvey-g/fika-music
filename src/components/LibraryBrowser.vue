@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -69,6 +69,9 @@ import {
   type LocalCollectionSelection,
 } from "../lib/collection-api";
 import { viewportMenuPosition } from "../lib/viewport-layout";
+import AlbumHeader from "./AlbumHeader.vue";
+import TrackViewMenu from "./TrackViewMenu.vue";
+import { useTrackLayout, useAlbumFilter } from "../composables/use-workspace-layout";
 import TrackRating from "./TrackRating.vue";
 
 type ColumnDefinition = {
@@ -146,6 +149,7 @@ const persistedSortDirection = ref(savedPreferences.sortDirection);
 const sortField = ref(savedPreferences.sortField);
 const sortDirection = ref(savedPreferences.sortDirection);
 const searchInput = ref("");
+const { filter, activeFields, customFields, filterAlbum } = useAlbumFilter(searchInput, searchFields);
 const searchViewport = ref<HTMLInputElement | null>(null);
 const scrollViewport = ref<HTMLElement | null>(null);
 const searchScopeMenu = ref<HTMLDetailsElement | null>(null);
@@ -158,7 +162,8 @@ const libraryTotal = ref(0);
 const totalDurationSeconds = ref(0);
 const isQuerying = ref(false);
 const pendingOffsets = new Set<number>();
-const collapsedGroupIds = ref(new Set<string>());
+const collapsedByDefault = ref(false);
+const collapseOverrides = ref(new Set<string>());
 const selectionRanges = ref<LibrarySelectionRange[]>([]);
 const excludedRanges = ref<LibrarySelectionRange[]>([]);
 const selectedAlbumRanges = shallowRef(new Map<string, LibrarySelectionRange>());
@@ -203,27 +208,11 @@ let unlistenMetadata: (() => void) | null = null;
 let unlistenLibraryChanged: (() => void) | null = null;
 let libraryInitialization: Promise<void> | null = null;
 
-const rowHeight = 40;
-const albumCoverSize = rowHeight * 2 - 8;
-const visibleColumns = computed(() =>
-  columns.value
-    .filter((column) => column.visible)
-    .map((column) => ({
-      ...column,
-      definition: columnDefinitions.find((definition) => definition.id === column.id)!,
-    })),
-);
-const minimumTableWidth = computed(() =>
-  visibleColumns.value.reduce((sum, column) => sum + column.width, 0),
-);
-const gridTemplateColumns = computed(() =>
-  visibleColumns.value.map((column) => `${column.width}px`).join(" "),
-);
-const tableWidthStyle = computed(() => ({ width: `max(100%, ${minimumTableWidth.value}px)` }));
-const tableGridStyle = computed(() => ({
-  gridTemplateColumns: gridTemplateColumns.value,
-  ...tableWidthStyle.value,
-}));
+const { layout, rowHeight, width, fittedColumns, minimumTableWidth, tableWidthStyle, tableGridStyle } = useTrackLayout(scrollViewport, columns);
+const visibleColumns = computed(() => fittedColumns.value.map((column) => ({
+  ...column,
+  definition: columnDefinitions.find((definition) => definition.id === column.id)!,
+})));
 const selectionCount = computed(() => {
   if (selectAll.value) {
     return Math.max(0, total.value - rangesLength(excludedRanges.value));
@@ -269,17 +258,74 @@ const rowVirtualizer = useVirtualizer(
   computed(() => ({
     count: virtualTotal.value,
     getScrollElement: () => scrollViewport.value,
-    estimateSize: () => rowHeight,
+    estimateSize: () => rowHeight.value,
     overscan: 12,
     getItemKey: (index: number) => `${snapshotId.value}:${index}`,
   })),
 );
 const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems());
-const renderedRows = computed(() =>
-  virtualRows.value.map((virtual) => ({ virtual, item: itemAt(virtual.index) })),
-);
+const scrollTop = ref(0);
+let scrollLeft = 0;
+function rememberScroll() {
+  if (!active || !scrollViewport.value) return;
+  scrollTop.value = scrollViewport.value.scrollTop;
+  scrollLeft = scrollViewport.value.scrollLeft;
+}
+
+function precedingHeader(items: Map<number, LibraryViewItem>, first: number) {
+  for (const item of items.values()) {
+    if (item.kind === "albumHeader" && item.group && item.index < first
+      && !isCollapsed(item.group.id) && item.index + 2 + item.group.matchedTracks > first) return item;
+  }
+}
+const renderedRows = computed(() => {
+  const rows = virtualRows.value.map((virtual) => ({ virtual, item: itemAt(virtual.index) }));
+  const first = rows[0]?.virtual.index;
+  if (!first) return rows;
+  // The album can extend well beyond the virtualizer's overscan.
+  const previous = precedingHeader(itemsByIndex.value, first);
+  if (previous) {
+    const index = previous.index;
+    const size = rowHeight.value;
+    rows.unshift({ item: previous, virtual: {
+      index, key: `${snapshotId.value}:${index}`, start: index * size, size, end: (index + 1) * size, lane: 0,
+    } });
+  }
+  return rows;
+});
+
+function albumOffset(start: number, group: LibraryAlbumGroup) {
+  if (isCollapsed(group.id)) return start;
+  return Math.max(start, Math.min(scrollTop.value, start + group.matchedTracks * rowHeight.value));
+}
+
+watch(rowHeight, (height, previous) => {
+  const top = scrollTop.value * height / previous;
+  scrollTop.value = top;
+  rowVirtualizer.value.measure();
+  void nextTick(() => {
+    if (scrollViewport.value) scrollViewport.value.scrollTop = top;
+  });
+});
 const totalVirtualHeight = computed(() => rowVirtualizer.value.getTotalSize());
+let active = true;
+onDeactivated(() => {
+  active = false;
+  closeMenus();
+  stopResize();
+});
+onActivated(async () => {
+  if (active) return;
+  const top = scrollTop.value;
+  await nextTick();
+  active = true;
+  if (scrollViewport.value) {
+    scrollViewport.value.scrollTop = top;
+    scrollViewport.value.scrollLeft = scrollLeft;
+  }
+});
 const trackListFollow = useTrackListFollow({
+  isActive: () => active,
   viewport: scrollViewport,
   locate: locateActiveTrack,
 });
@@ -301,7 +347,7 @@ watch(
   },
 );
 
-watch(searchInput, (value) => {
+watch([searchInput, filter], ([value]) => {
   const isEmpty = value.trim().length === 0;
   if (searchWasEmpty && !isEmpty) {
     sortField.value = "relevance";
@@ -402,10 +448,11 @@ async function runQuery(cause: LibraryQueryCause = "user") {
   closeMenus();
   const request: LibraryQueryRequest = {
     search: searchInput.value.trim(),
-    searchFields: [...searchFields.value],
+    searchFields: [...activeFields.value],
     sortField: sortField.value,
     sortDirection: sortDirection.value,
-    collapsedGroupIds: [...collapsedGroupIds.value],
+    collapsedGroupIds: collapsedByDefault.value ? [] : [...collapseOverrides.value],
+    ...(collapsedByDefault.value ? { expandedGroupIds: [...collapseOverrides.value] } : {}),
   };
 
   try {
@@ -416,10 +463,10 @@ async function runQuery(cause: LibraryQueryCause = "user") {
     snapshotId.value = page.snapshotId;
     total.value = page.total;
     virtualTotal.value = page.virtualTotal;
-  groupTotal.value = page.groupTotal;
-  libraryTotal.value = page.libraryTotal;
-  totalDurationSeconds.value = page.totalDurationSeconds;
-  itemsByIndex.value = new Map(page.items.map((item) => [item.index, item]));
+    groupTotal.value = page.groupTotal;
+    libraryTotal.value = page.libraryTotal;
+    totalDurationSeconds.value = page.totalDurationSeconds;
+    itemsByIndex.value = new Map(page.items.map((item) => [item.index, item]));
     pendingOffsets.clear();
     clearSelection();
     emit("summary", { libraryTotal: page.libraryTotal, filteredTotal: page.total });
@@ -488,7 +535,7 @@ async function ensureVisibleItems() {
   if (!missing) {
     return;
   }
-  await loadViewRange(missing.index);
+  if (!await loadViewRange(missing.index)) return;
   await nextTick();
   if (virtualRows.value.some((row) => !itemsByIndex.value.has(row.index))) {
     void ensureVisibleItems();
@@ -512,9 +559,11 @@ async function loadViewRange(index: number) {
       return;
     }
     const nextItems = new Map(itemsByIndex.value);
+    if (range.leadingHeader) nextItems.set(range.leadingHeader.index, range.leadingHeader);
     range.items.forEach((item) => nextItems.set(item.index, item));
     itemsByIndex.value = pruneItemCache(nextItems);
     scheduleVisibleCovers();
+    return itemsByIndex.value.has(index);
   } catch (error) {
     if (snapshotId.value === requestedSnapshot) {
       emit("error", normalizeError(error));
@@ -537,7 +586,11 @@ function pruneItemCache(items: Map<number, LibraryViewItem>) {
     })
     .slice(0, MAX_CACHED_ITEMS)
     .sort(([leftIndex], [rightIndex]) => leftIndex - rightIndex);
-  return new Map(nearest);
+  const retained = new Map(nearest);
+  const first = nearest[0][0];
+  const header = precedingHeader(items, first);
+  if (header) retained.set(header.index, header);
+  return retained;
 }
 
 function itemAt(index: number) {
@@ -569,6 +622,10 @@ function restoreRelevanceSort() {
 }
 
 function toggleSearchField(field: LibraryTextField) {
+  if (filter.value) {
+    searchFields.value = [...filter.value];
+    filter.value = null;
+  }
   if (searchFields.value.includes(field)) {
     if (searchFields.value.length === 1) {
       return;
@@ -948,23 +1005,29 @@ function beginGroupDrag(event: DragEvent, group: LibraryAlbumGroup) {
   closeMenus();
 }
 
+function isCollapsed(id: string) {
+  return collapsedByDefault.value !== collapseOverrides.value.has(id);
+}
+
+function setAllCollapsed(collapsed: boolean) {
+  collapsedByDefault.value = collapsed;
+  collapseOverrides.value.clear();
+  void runQuery();
+}
+
 async function toggleGroup(group: LibraryAlbumGroup) {
   if (!snapshotId.value) {
     return;
   }
-  const collapsed = !collapsedGroupIds.value.has(group.id);
+  const collapsed = !isCollapsed(group.id);
   try {
     const result = await invoke<LibraryGroupToggleResult>(
       TAURI_COMMANDS.setLocalLibraryGroupCollapsed,
       { snapshotId: snapshotId.value, groupId: group.id, collapsed },
     );
-    const nextCollapsed = new Set(collapsedGroupIds.value);
-    if (collapsed) {
-      nextCollapsed.add(group.id);
-    } else {
-      nextCollapsed.delete(group.id);
-    }
-    collapsedGroupIds.value = nextCollapsed;
+    if (result.snapshotId !== snapshotId.value) return;
+    if (collapsed !== collapsedByDefault.value) collapseOverrides.value.add(group.id);
+    else collapseOverrides.value.delete(group.id);
     virtualTotal.value = result.virtualTotal;
     itemsByIndex.value = new Map(result.items.map((item) => [item.index, item]));
     pendingOffsets.clear();
@@ -1224,8 +1287,8 @@ async function startRandomTrack() {
 
 function scheduleVisibleCovers() {
   const visibleGroupIds = new Set(
-    virtualRows.value
-      .map((row) => itemAt(row.index))
+    renderedRows.value
+      .map((row) => row.item)
       .filter((item): item is LibraryViewItem & { group: LibraryAlbumGroup } =>
         item?.kind === "albumHeader" && item.group !== null && !item.group.isUngrouped)
       .map((item) => item.group.id),
@@ -1236,8 +1299,7 @@ function scheduleVisibleCovers() {
       coverQueue.splice(index, 1);
     }
   }
-  for (const row of virtualRows.value) {
-    const item = itemAt(row.index);
+  for (const { item } of renderedRows.value) {
     const group = item?.kind === "albumHeader" ? item.group : null;
     if (!group || group.isUngrouped || albumCovers.value.has(group.id)) {
       continue;
@@ -1617,7 +1679,7 @@ defineExpose({
 
 <template>
   <section
-    class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded border border-base-300 bg-base-100"
+    class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-base-100"
     :aria-label="t('Music library')"
   >
     <div class="flex shrink-0 items-center gap-2 border-b border-base-300 p-2">
@@ -1646,9 +1708,9 @@ defineExpose({
       </label>
 
       <details ref="searchScopeMenu" class="dropdown dropdown-end" data-menu-surface>
-        <summary class="btn btn-sm" :title="t('Search fields')">
+        <summary class="btn btn-sm btn-ghost" :aria-label="t('Search fields')" :title="t('Search fields')">
         <SlidersHorizontal :size="16" aria-hidden="true" />
-          <span class="hidden xl:inline">{{ t("{count} fields", { count: searchFields.length }) }}</span>
+          <span v-if="customFields" class="text-primary">{{ t("{count} fields", { count: activeFields.length }) }}</span>
         </summary>
         <ul class="menu dropdown-content z-50 mt-1 w-56 border border-base-300 bg-base-100 p-2 shadow-lg">
           <li class="menu-title">{{ t("Search fields") }}</li>
@@ -1657,8 +1719,8 @@ defineExpose({
               <input
                 class="checkbox checkbox-md"
                 type="checkbox"
-                :checked="searchFields.includes(field.id)"
-                :disabled="searchFields.includes(field.id) && searchFields.length === 1"
+                :checked="activeFields.includes(field.id)"
+                :disabled="activeFields.includes(field.id) && activeFields.length === 1"
                 @change="toggleSearchField(field.id)"
               />
               <span>{{ t(field.label) }}</span>
@@ -1666,6 +1728,7 @@ defineExpose({
           </li>
         </ul>
       </details>
+      <TrackViewMenu v-model="layout.rowHeight" @collapse="setAllCollapsed" />
 
       <button
         v-if="searchInput.trim() && sortField !== 'relevance'"
@@ -1773,6 +1836,7 @@ defineExpose({
     <div
       v-else
       ref="scrollViewport"
+      @scroll="rememberScroll"
       class="relative min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/25"
       role="table"
       :aria-label="t('Library tracks')"
@@ -1792,7 +1856,7 @@ defineExpose({
         <div
           v-for="column in visibleColumns"
           :key="column.id"
-          class="group relative flex min-w-0 items-center border-r border-base-300 last:border-r-0"
+          class="group relative flex min-w-0 items-center border-r border-base-content/5 last:border-r-0 last:[&>button:last-child]:right-0"
           :class="column.definition.numeric ? 'justify-end' : ''"
           role="columnheader"
           :aria-label="column.id === 'playing' ? t('Playback status') : t(column.definition.label)"
@@ -1857,7 +1921,7 @@ defineExpose({
             :style="{
               ...tableWidthStyle,
               height: `${rowHeight * 2}px`,
-              transform: `translateY(${row.virtual.start}px)`,
+              transform: `translateY(${albumOffset(row.virtual.start, row.item.group)}px)`,
             }"
             role="row"
             :aria-rowindex="row.virtual.index + 1"
@@ -1868,81 +1932,19 @@ defineExpose({
             @contextmenu.stop="openGroupMenu($event, row.virtual.index, row.item.group)"
             @dragstart="beginGroupDrag($event, row.item.group)"
           >
-            <button
-              class="grid w-7 shrink-0 place-items-center"
-              type="button"
-              :aria-label="collapsedGroupIds.has(row.item.group.id) ? t('Expand album') : t('Collapse album')"
-              @click.stop="toggleGroup(row.item.group)"
-            >
-              <ChevronRight
-                class="transition-transform"
-                :class="{ 'rotate-90': !collapsedGroupIds.has(row.item.group.id) }"
-                  :size="16"
-                aria-hidden="true"
-              />
-            </button>
-            <div
-              class="m-1 grid shrink-0 place-items-center overflow-hidden rounded-sm bg-base-300"
-              :style="{ width: `${albumCoverSize}px`, height: `${albumCoverSize}px` }"
-              :title="coverFor(row.item.group.id)?.message || undefined"
-            >
-              <img
-                v-if="coverFor(row.item.group.id)?.dataUrl"
-                class="size-full object-cover"
-                :src="coverFor(row.item.group.id)!.dataUrl!"
-                :alt="t('{title} cover', { title: row.item.group.title || t('Ungrouped tracks') })"
-              />
-              <div
-                v-else-if="!row.item.group.isUngrouped && !coverFor(row.item.group.id)"
-                class="skeleton size-full rounded-none"
-                :aria-label="t('Loading album cover')"
-              ></div>
-              <Disc3 v-else :size="Math.max(20, albumCoverSize * 0.48)" :stroke-width="1.25" aria-hidden="true" />
-            </div>
-            <div class="flex min-w-0 flex-1 flex-col justify-center px-3">
-              <div class="flex min-w-0 items-center gap-2">
-                <span class="truncate text-sm font-semibold" :title="row.item.group.title || t('Ungrouped tracks')">
-                  {{ row.item.group.title || t("Ungrouped tracks") }}
-                </span>
-                <span
-                  v-if="coverFor(row.item.group.id)?.status === 'failed' && !coverFor(row.item.group.id)?.failedTracks"
-                  class="shrink-0 text-error"
-                  :title="coverFor(row.item.group.id)?.message || t('Album cover lookup failed')"
-                >
-                  {{ t("Cover failed") }}
-                </span>
-                <span
-                  v-else-if="coverFor(row.item.group.id)?.failedTracks"
-                  class="shrink-0 text-warning"
-                  :title="coverFor(row.item.group.id)?.message || t('Some album files could not be updated')"
-                >
-                  {{ t("{count} failed", { count: coverFor(row.item.group.id)!.failedTracks }) }}
-                </span>
-                <button
-                  v-if="coverFor(row.item.group.id)?.status === 'needsReview'"
-                  class="btn btn-square btn-ghost btn-sm shrink-0"
-                  type="button"
-                  :aria-label="t('Review album cover matches')"
-                  :title="t('Review cover matches')"
-                  @click.stop="reviewGroupCover(row.item.group)"
-                >
-                  <Info :size="16" aria-hidden="true" />
-                </button>
-                <span
-                  v-if="row.item.group.year"
-                  class="ml-auto shrink-0 tabular-nums"
-                  :class="isGroupSelected(row.item.group) ? 'text-neutral-content' : 'text-muted'"
-                >
-                  {{ row.item.group.year }}
-                </span>
-              </div>
-              <div
-                class="mt-0.5 truncate"
-                :class="isGroupSelected(row.item.group) ? 'text-neutral-content' : 'text-muted'"
-              >
-                {{ row.item.group.albumArtist || (row.item.group.isUngrouped ? t('Missing album metadata') : t('Unknown artist')) }}
-              </div>
-            </div>
+            <AlbumHeader
+              :group="row.item.group"
+              :width="width"
+              :selected="isGroupSelected(row.item.group)"
+              :collapsed="isCollapsed(row.item.group.id)"
+              :cover="coverFor(row.item.group.id)"
+              :url="coverFor(row.item.group.id)?.dataUrl"
+              :loading="!row.item.group.isUngrouped && !coverFor(row.item.group.id)"
+              @toggle="toggleGroup(row.item.group)"
+              @play="playGroup(row.item.group, true)"
+              @review="reviewGroupCover(row.item.group)"
+              @filter="filterAlbum"
+            />
           </div>
 
           <div
@@ -1959,7 +1961,7 @@ defineExpose({
           <div
             v-else-if="row.item?.kind === 'track' && row.item.track && row.item.trackIndex !== null"
             :id="`library-row-${row.virtual.index}`"
-            class="absolute left-0 top-0 grid cursor-default border-b border-b-base-300/60 border-l-2 border-l-transparent text-xs"
+            class="absolute left-0 top-0 group/track grid cursor-default overflow-hidden border-b border-b-base-content/5 border-l-2 border-l-transparent text-xs"
             :class="[
               row.item.trackIndex % 2 === 1 ? 'bg-base-200/35' : 'bg-base-100',
               isTrackSelected(row.item.trackIndex)
@@ -1993,7 +1995,7 @@ defineExpose({
             <div
               v-for="column in visibleColumns"
               :key="column.id"
-              class="flex min-w-0 items-center truncate border-r border-base-300/50 px-2 last:border-r-0"
+              class="flex min-w-0 items-center truncate px-2"
               :class="column.definition.numeric ? 'justify-end text-right tabular-nums' : ''"
               role="cell"
               :title="column.id === 'playing' ? undefined : displayValue(row.item.track, column.id)"
@@ -2080,7 +2082,7 @@ defineExpose({
       <li><button type="button" :disabled="metadataTask?.state === 'running' || metadataTask?.state === 'paused'" @click="requestMetadataLookup"><Tags :size="16" aria-hidden="true" />{{ t("Look up metadata") }}</button></li>
       <li v-if="coverFor(groupMenu.group.id)?.status === 'needsReview'"><button type="button" @click="reviewGroupCover(groupMenu.group)"><Info :size="16" aria-hidden="true" />{{ t("Review cover matches") }}</button></li>
     <li class="my-1 h-px bg-base-300"></li>
-      <li><button type="button" @click="toggleGroup(groupMenu.group)"><ChevronRight :class="{ 'rotate-90': !collapsedGroupIds.has(groupMenu.group.id) }" :size="16" aria-hidden="true" />{{ collapsedGroupIds.has(groupMenu.group.id) ? t("Expand album") : t("Collapse album") }}</button></li>
+      <li><button type="button" @click="toggleGroup(groupMenu.group)"><ChevronRight :class="{ 'rotate-90': !isCollapsed(groupMenu.group.id) }" :size="16" aria-hidden="true" />{{ isCollapsed(groupMenu.group.id) ? t("Expand album") : t("Collapse album") }}</button></li>
   </ul>
 
   <div

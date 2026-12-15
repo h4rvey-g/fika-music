@@ -270,11 +270,11 @@ watch(activeLyricIndex, async (index) => {
 
 <template>
   <section
-    class="flex min-h-0 flex-col overflow-hidden rounded border border-base-300 bg-base-100"
+    class="flex min-h-0 flex-col overflow-hidden rounded-lg bg-base-100"
     :class="fillHeight ? 'h-full' : 'h-[36rem]'"
     :aria-label="t('Now playing details')"
   >
-    <div class="grid shrink-0 place-items-center border-b border-base-300 bg-base-200 p-4">
+    <div class="grid shrink-0 place-items-center p-4">
       <img
         v-if="coverUrl"
         class="aspect-square w-44 max-w-full rounded object-cover shadow-sm"
@@ -290,7 +290,7 @@ watch(activeLyricIndex, async (index) => {
       </div>
     </div>
 
-    <div class="shrink-0 border-b border-base-300 px-4 py-3">
+    <div class="shrink-0 px-4 pb-3">
       <div class="truncate text-sm font-semibold" :title="title">{{ title }}</div>
       <div class="mt-0.5 truncate text-xs text-muted" :title="subtitle">
         {{ subtitle }}

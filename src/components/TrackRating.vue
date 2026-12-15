@@ -20,7 +20,8 @@ function changeRating(event: Event) {
 
 <template>
   <div
-    class="rating rating-xs shrink-0"
+    class="rating rating-xs shrink-0 transition-opacity"
+    :class="{ '[@media(hover:hover)]:opacity-0 group-hover/track:opacity-100! focus-within:opacity-100!': !rating }"
     role="radiogroup"
     :aria-label="t('Rating for {title}', { title })"
     @click.stop
@@ -39,7 +40,7 @@ function changeRating(event: Event) {
     <input
       v-for="value in 5"
       :key="value"
-      class="mask mask-star bg-warning disabled:cursor-not-allowed"
+      class="mask mask-star bg-amber-400/75 hover:bg-amber-400 disabled:cursor-not-allowed"
       type="radio"
       :name="name"
       :value="value"

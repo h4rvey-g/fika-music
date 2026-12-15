@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CollectionBrowser from "./CollectionBrowser.vue";
+import type { CollectionViewState } from "../composables/use-workspace-layout";
 import type {
   MusicCollectionDetail,
   MusicCollectionMutation,
@@ -61,10 +62,11 @@ const detail: MusicCollectionDetail = {
   ],
 };
 
-function mountCollection() {
+function mountCollection(views = new Map<string, CollectionViewState>()) {
   return mount(CollectionBrowser, {
     props: {
       collectionId: collection.id,
+      views,
       refreshKey: 0,
       activeLocalTrackId: null,
       activeOnlineTrack: null,
@@ -126,6 +128,28 @@ describe("CollectionBrowser", () => {
 
     await wrapper.get('[data-collection-item-id="item-online"]').trigger("dblclick");
     expect(wrapper.emitted("play")?.[0]).toEqual([detail.items, 1, true]);
+  });
+
+  it("restores filters, selection, sorting, scroll and collapsed albums on return", async () => {
+    const views = new Map<string, CollectionViewState>();
+    const first = mountCollection(views);
+    await flushPromises();
+    await first.get('[data-album-row] button[title="Album"]').trigger("click");
+    await first.get('[role="columnheader"][aria-label="Artist"] button').trigger("click");
+    await first.get('[data-collection-item-id="item-local"]').trigger("click");
+    await first.get('[aria-label="Collapse album"]').trigger("click");
+    first.get<HTMLElement>('[role="table"]').element.scrollTop = 48;
+    first.unmount();
+
+    const second = mountCollection(views);
+    await flushPromises();
+    expect(second.get<HTMLInputElement>('[role="searchbox"]').element.value).toBe("Album");
+    expect(second.get('[role="columnheader"][aria-label="Artist"]').attributes("aria-sort")).toBe("ascending");
+    expect(second.get<HTMLElement>('[role="table"]').element.scrollTop).toBe(48);
+    expect(second.findAll("[data-track-row]")).toHaveLength(0);
+    await second.get('[aria-label="Expand album"]').trigger("click");
+    expect(second.get('[data-collection-item-id="item-local"]').attributes("aria-selected")).toBe("true");
+    second.unmount();
   });
 
   it("persists ratings for local Collection tracks", async () => {

@@ -130,3 +130,37 @@ html.desktop-lyrics-root #app {
   overflow: hidden;
   background: transparent;
 }
+
+@media (min-width: 1000px) {
+  .music-workspace {
+    grid-template-columns: minmax(0, 1fr) min(var(--panel-width), 38vw);
+  }
+
+  .details-hidden .music-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .details-hidden .details-panel {
+    display: none;
+  }
+}
+
+@media (min-width: 1200px) {
+  .app-sidebar-panel {
+    width: var(--sidebar-width);
+  }
+
+  .compact-navigation .app-sidebar-panel {
+    width: 4.25rem;
+
+    & > div > div, .menu-title, nav button span, [class~="group/local"] .btn {
+      display: none;
+    }
+
+    & nav button {
+      display: flex;
+      justify-content: center;
+      padding-inline: 0;
+    }
+  }
+}

@@ -1355,25 +1355,26 @@ describe("application shell", () => {
     const onlineMusic = wrapper.getComponent({ name: "OnlineMusic" });
     const onlineGrid = onlineMusic.element.parentElement;
     expect(onlineGrid).not.toBeNull();
-    expect(onlineGrid?.classList).toContain(
-      "min-[1000px]:grid-cols-[minmax(0,1fr)_20rem]",
-    );
+    expect(onlineGrid?.classList).toContain("music-workspace");
     expect(onlineMusic.classes()).toEqual(
       expect.arrayContaining([
         "min-[1000px]:col-start-1",
         "min-[1000px]:row-start-1",
       ]),
     );
-    expect(wrapper.getComponent({ name: "NowPlayingPanel" }).classes()).toEqual(
-      expect.arrayContaining([
-        "min-[1000px]:sticky",
-        "min-[1000px]:top-4",
-        "min-[1000px]:col-start-2",
-        "min-[1000px]:row-start-1",
-      ]),
-    );
-
+    expect(wrapper.get(".details-panel").classes()).toContain("min-[1000px]:sticky");
+    await wrapper.get('[aria-label="Resize now playing"]').trigger("keydown", { key: "ArrowLeft" });
+    expect(wrapper.get(".drawer").attributes("style")).toContain("--panel-width: 332px");
+    await wrapper.get('[aria-label="Hide now playing"]').trigger("click");
+    await wrapper.get('[aria-label="Collapse navigation"]').trigger("click");
+    expect(wrapper.get(".drawer").classes()).toEqual(expect.arrayContaining(["compact-navigation", "details-hidden"]));
     wrapper.unmount();
+
+    const restored = mount(App);
+    await flushPromises();
+    expect(restored.get(".drawer").classes()).toEqual(expect.arrayContaining(["compact-navigation", "details-hidden"]));
+    expect(restored.get(".drawer").attributes("style")).toContain("--panel-width: 332px");
+    restored.unmount();
   });
 
   it("adds a dedicated sidebar entry and workspace for every enabled plugin", async () => {

@@ -80,6 +80,10 @@ pub struct LibraryQueryRequest {
     pub sort_direction: LibrarySortDirection,
     #[serde(default)]
     pub collapsed_group_ids: Vec<String>,
+    // In collapsed-by-default mode only the exceptions cross the IPC boundary.
+    #[serde(default)]
+    #[ts(optional)]
+    pub expanded_group_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -137,6 +141,7 @@ pub struct LibraryQueryPage {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "bindings.ts")]
 pub struct LibraryViewRange {
+    pub leading_header: Option<LibraryViewItem>,
     pub snapshot_id: String,
     pub offset: usize,
     pub items: Vec<LibraryViewItem>,
@@ -505,10 +510,16 @@ impl LibraryService {
             .filter_map(|index| self.tracks[*index].track.duration_seconds)
             .sum();
         let id = Uuid::new_v4().to_string();
-        let collapsed_group_ids = request
-            .collapsed_group_ids
-            .into_iter()
-            .collect::<HashSet<_>>();
+        let collapsed_group_ids = if let Some(expanded) = request.expanded_group_ids {
+            let expanded = expanded.into_iter().collect::<HashSet<_>>();
+            groups
+                .iter()
+                .filter(|group| !expanded.contains(&group.id))
+                .map(|group| group.id.clone())
+                .collect()
+        } else {
+            request.collapsed_group_ids.into_iter().collect()
+        };
         let view = build_snapshot_view(&groups, &collapsed_group_ids);
         let snapshot = QuerySnapshot {
             id: id.clone(),
@@ -544,7 +555,21 @@ impl LibraryService {
         if offset > snapshot.view.len() {
             return Err(LibraryError::RangeOutOfBounds);
         }
+        // A jump into the middle of a long album can skip its header entirely.
+        let header_index = match snapshot.view.get(offset) {
+            Some(SnapshotViewItem::Track(position)) => {
+                let index = snapshot
+                    .groups
+                    .partition_point(|group| group.end_index < *position);
+                let within_album = position - snapshot.groups[index].start_index;
+                Some(offset - within_album - ALBUM_HEADER_SLOTS)
+            }
+            Some(SnapshotViewItem::AlbumContinuation(_)) => Some(offset - 1),
+            _ => None,
+        };
         Ok(LibraryViewRange {
+            leading_header: header_index
+                .and_then(|index| view_items_for_range(&self.tracks, snapshot, index, 1).pop()),
             snapshot_id: snapshot.id.clone(),
             offset,
             items: view_items_for_range(
@@ -1459,6 +1484,7 @@ mod tests {
             sort_field: LibrarySortField::Relevance,
             sort_direction: LibrarySortDirection::Descending,
             collapsed_group_ids: Vec::new(),
+            expanded_group_ids: None,
         }
     }
 
@@ -1610,6 +1636,39 @@ mod tests {
             (page.total, group.matched_tracks, group.total_tracks),
             (1, 1, 2)
         );
+    }
+
+    #[test]
+    fn collapse_all_should_allow_exceptions_and_preserve_offscreen_headers() {
+        let mut service = service(vec![
+            track(1, "First", "Artist", "Album"),
+            track(2, "Second", "Artist", "Album"),
+            track(3, "Third", "Artist", "Other"),
+        ]);
+        let mut query = request("");
+        query.expanded_group_ids = Some(Vec::new());
+        let collapsed = service.query(query.clone());
+        assert_eq!(collapsed.virtual_total, 4);
+        let album = collapsed
+            .items
+            .iter()
+            .filter_map(|item| item.group.as_ref())
+            .find(|group| group.matched_tracks == 2)
+            .expect("album");
+        query.expanded_group_ids = Some(vec![album.id.clone()]);
+        let page = service.query(query);
+        assert_eq!(page.virtual_total, 6);
+        let offset = page
+            .items
+            .iter()
+            .rposition(|item| item.track.is_some())
+            .expect("last track");
+        let range = service
+            .view_in_range(&page.snapshot_id, offset, 1)
+            .expect("range");
+        let header = range.leading_header.expect("header before range");
+        assert_eq!(header.index, offset - 3);
+        assert_eq!(header.group.as_ref().map(|g| &g.id), Some(&album.id));
     }
 
     #[test]

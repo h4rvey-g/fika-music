@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import PanelResizeHandle from "./components/PanelResizeHandle.vue";
+import { useWorkspaceLayout, type CollectionViewState } from "./composables/use-workspace-layout";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -25,6 +27,10 @@ import {
   Music2,
   Pause,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Play,
   Plus,
@@ -400,6 +406,12 @@ const canSubmitCollectionName = computed(() =>
     || smartCollectionRulesAreComplete(smartCollectionRules.value)),
 );
 const sidebarOpen = ref(false);
+const layout = useWorkspaceLayout();
+const collectionViews = new Map<string, CollectionViewState>();
+const managerActions = ref<HTMLElement | null>(null);
+const hasDetailsPanel = computed(() => ["local", "collection", "online"].includes(activeSection.value)
+  || (activeSection.value === "plugin" && activePlugin.value
+    && ![NETEASE_PLUGIN_ID, KUGOU_PLUGIN_ID].includes(activePlugin.value.id)));
 const recordingGlobalShortcut = ref<GlobalShortcutAction | null>(null);
 const globalShortcutCaptureError = ref<Readonly<{
   action: GlobalShortcutAction;
@@ -2606,11 +2618,15 @@ function trackSubtitle(track: LocalTrack) {
 </script>
 
 <template>
-  <div class="drawer app-shell overflow-hidden bg-base-200 text-base-content min-[1200px]:drawer-open">
+  <div
+    class="drawer app-shell overflow-hidden bg-base-200 text-base-content min-[1200px]:drawer-open"
+    :style="{ '--sidebar-width': `${layout.sidebar}px`, '--panel-width': `${layout.panel}px` }"
+    :class="{ 'compact-navigation': layout.compact, 'details-hidden': layout.hidePanel }"
+  >
     <input id="app-sidebar" v-model="sidebarOpen" type="checkbox" class="drawer-toggle" />
 
     <div class="drawer-content flex h-full min-h-0 min-w-0 flex-col">
-      <header class="navbar app-header z-30 shrink-0 border-b border-base-300 bg-base-100 px-3 sm:px-4 lg:px-6">
+      <header class="navbar app-header z-30 shrink-0 flex-wrap gap-y-2 border-b border-base-300 bg-base-100 px-3 sm:px-4 lg:px-6">
         <div class="navbar-start min-w-0 flex-1 gap-2 sm:gap-3">
           <label
             for="app-sidebar"
@@ -2624,6 +2640,15 @@ function trackSubtitle(track: LocalTrack) {
           >
             <Menu :size="19" aria-hidden="true" />
           </label>
+          <button
+            type="button" class="btn btn-square btn-ghost btn-sm hidden min-[1200px]:inline-flex"
+            :aria-label="layout.compact ? t('Expand navigation') : t('Collapse navigation')"
+            :title="layout.compact ? t('Expand navigation') : t('Collapse navigation')"
+            @click="layout.compact = !layout.compact"
+          >
+            <PanelLeftOpen v-if="layout.compact" :size="18" />
+            <PanelLeftClose v-else :size="18" />
+          </button>
           <div class="min-w-0">
             <h1 class="truncate text-base font-semibold leading-tight sm:text-lg">
               {{ currentSectionLabel }}
@@ -2670,6 +2695,16 @@ function trackSubtitle(track: LocalTrack) {
             <span class="hidden sm:inline">{{ t("Reset") }}</span>
           </button>
         </div>
+        <div v-show="activeSection === 'sources' || activeSection === 'plugins'" ref="managerActions" class="flex w-full flex-wrap items-center gap-2 md:w-auto"></div>
+        <button
+          v-if="hasDetailsPanel" type="button" class="btn btn-square btn-ghost btn-sm ml-2 hidden min-[1000px]:inline-flex"
+          :aria-label="layout.hidePanel ? t('Show now playing') : t('Hide now playing')"
+          :title="layout.hidePanel ? t('Show now playing') : t('Hide now playing')"
+          @click="layout.hidePanel = !layout.hidePanel"
+        >
+          <PanelRightOpen v-if="layout.hidePanel" :size="18" />
+          <PanelRightClose v-else :size="18" />
+        </button>
       </header>
 
       <main
@@ -2677,7 +2712,7 @@ function trackSubtitle(track: LocalTrack) {
         :class="activeSection === 'local' || activeSection === 'collection' ? 'overflow-hidden' : 'overflow-y-auto'"
       >
         <section
-          v-if="activeSection === 'local'"
+          v-show="activeSection === 'local' || activeSection === 'collection'"
           class="mx-auto flex h-full min-h-0 w-full flex-col gap-4 px-4 py-4 lg:px-6"
         >
           <div v-if="appError" role="alert" class="alert alert-error">
@@ -2694,62 +2729,27 @@ function trackSubtitle(track: LocalTrack) {
             </button>
           </div>
 
-          <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 min-[1000px]:grid-cols-[minmax(0,1fr)_20rem]">
-            <LibraryBrowser
-              ref="libraryBrowser"
-              :active-track-id="activeTrack?.id ?? null"
-              :is-playing="isPlaying"
-              :scan-status="scanStatus"
-              :scan-message="scanMessage"
-              @playback-queue="handleLibraryPlaybackQueue"
-              @queue-tracks="queueLocalTracks"
-              @add-to-collection="addLocalSelectionToCollection"
-              @create-collection="createCollectionFromLocalSelection"
-              @summary="updateLibrarySummary"
-              @error="showLibraryError"
-            />
-
-          <aside class="hidden min-h-0 flex-col min-[1000px]:flex">
-          <NowPlayingPanel
-            fill-height
-            :title="nowPlayingTitle"
-            :subtitle="nowPlayingSubtitle"
-            :cover-url="nowPlayingCoverUrl"
-            :lyrics="activeLyrics"
-            :lyrics-loading="isLoadingLyrics"
-            :lyrics-error="lyricsError"
-            :playback-position="playbackPosition"
-            :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-            :lyrics-preferences="nowPlayingLyricsPreferences"
-            @retry-lyrics="retryLyrics"
-            @seek-playback="seekPlaybackTo"
-            @open-lyrics-settings="openNowPlayingLyricsSettings"
-          />
-
-        </aside>
-      </div>
-    </section>
-
-        <section
-          v-if="activeSection === 'collection' && activeCollection"
-          class="mx-auto flex h-full min-h-0 w-full flex-col gap-4 px-4 py-4 lg:px-6"
-        >
-          <div v-if="appError" role="alert" class="alert alert-error">
-            <AlertCircle :size="18" aria-hidden="true" />
-            <span class="min-w-0 flex-1">{{ appError }}</span>
-            <button
-              class="btn btn-square btn-ghost btn-sm"
-              type="button"
-              :aria-label="t('Dismiss error')"
-              :title="t('Dismiss error')"
-              @click="appError = null"
-            >
-              <X :size="16" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 min-[1000px]:grid-cols-[minmax(0,1fr)_20rem]">
+          <div class="music-workspace grid min-h-0 flex-1 grid-cols-1 gap-4">
+            <KeepAlive>
+              <LibraryBrowser
+                v-if="activeSection === 'local'"
+                ref="libraryBrowser"
+                :active-track-id="activeTrack?.id ?? null"
+                :is-playing="isPlaying"
+                :scan-status="scanStatus"
+                :scan-message="scanMessage"
+                @playback-queue="handleLibraryPlaybackQueue"
+                @queue-tracks="queueLocalTracks"
+                @add-to-collection="addLocalSelectionToCollection"
+                @create-collection="createCollectionFromLocalSelection"
+                @summary="updateLibrarySummary"
+                @error="showLibraryError"
+              />
+            </KeepAlive>
             <CollectionBrowser
+              v-if="activeSection === 'collection' && activeCollection"
+              :key="activeCollection.id"
+              :views="collectionViews"
               ref="collectionBrowser"
               :collection-id="activeCollection.id"
               :refresh-key="collectionRefreshKey"
@@ -2764,7 +2764,8 @@ function trackSubtitle(track: LocalTrack) {
               @error="showLibraryError"
             />
 
-            <aside class="hidden min-h-0 flex-col min-[1000px]:flex">
+            <aside v-if="!layout.hidePanel && (activeSection === 'local' || activeSection === 'collection')" class="relative hidden min-h-0 flex-col min-[1000px]:flex">
+              <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
               <NowPlayingPanel
                 fill-height
                 :title="nowPlayingTitle"
@@ -2800,7 +2801,7 @@ function trackSubtitle(track: LocalTrack) {
               <X :size="16" aria-hidden="true" />
             </button>
           </div>
-          <AudioSourceManager @sources-changed="updateAudioSourceRecords" />
+          <AudioSourceManager :actions-target="managerActions" @sources-changed="updateAudioSourceRecords" />
         </section>
 
         <section
@@ -2820,7 +2821,7 @@ function trackSubtitle(track: LocalTrack) {
             </button>
           </div>
           <div
-            class="grid min-w-0 items-start gap-4 min-[1000px]:grid-cols-[minmax(0,1fr)_20rem]"
+            class="music-workspace grid min-w-0 items-start gap-4 grid-cols-1"
           >
             <OnlineMusic
               ref="onlineMusic"
@@ -2838,22 +2839,23 @@ function trackSubtitle(track: LocalTrack) {
               @open-plugin="selectPlugin"
           @toggle-playback="togglePlayback"
             />
-            <NowPlayingPanel
-              v-if="activeSection === 'online'"
-              class="min-w-0 min-[1000px]:sticky min-[1000px]:top-4 min-[1000px]:col-start-2 min-[1000px]:row-start-1"
-              :title="nowPlayingTitle"
-              :subtitle="nowPlayingSubtitle"
-              :cover-url="nowPlayingCoverUrl"
-              :lyrics="activeLyrics"
-              :lyrics-loading="isLoadingLyrics"
-              :lyrics-error="lyricsError"
-              :playback-position="playbackPosition"
-              :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-              :lyrics-preferences="nowPlayingLyricsPreferences"
-              @retry-lyrics="retryLyrics"
-              @seek-playback="seekPlaybackTo"
-              @open-lyrics-settings="openNowPlayingLyricsSettings"
-            />
+            <aside v-if="activeSection === 'online'" class="details-panel relative min-w-0 min-[1000px]:sticky min-[1000px]:top-4">
+              <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
+              <NowPlayingPanel
+                :title="nowPlayingTitle"
+                :subtitle="nowPlayingSubtitle"
+                :cover-url="nowPlayingCoverUrl"
+                :lyrics="activeLyrics"
+                :lyrics-loading="isLoadingLyrics"
+                :lyrics-error="lyricsError"
+                :playback-position="playbackPosition"
+                :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
+                :lyrics-preferences="nowPlayingLyricsPreferences"
+                @retry-lyrics="retryLyrics"
+                @seek-playback="seekPlaybackTo"
+                @open-lyrics-settings="openNowPlayingLyricsSettings"
+              />
+            </aside>
           </div>
         </section>
 
@@ -2862,7 +2864,7 @@ function trackSubtitle(track: LocalTrack) {
           class="mx-auto grid w-full max-w-7xl gap-4 px-4 py-4 lg:px-6"
           :class="activePlugin.id === NETEASE_PLUGIN_ID || activePlugin.id === KUGOU_PLUGIN_ID
             ? ''
-            : 'xl:grid-cols-[minmax(0,1fr)_20rem]'"
+            : 'music-workspace grid-cols-1'"
         >
           <NeteaseSource
             v-if="activePlugin.id === NETEASE_PLUGIN_ID"
@@ -2888,29 +2890,30 @@ function trackSubtitle(track: LocalTrack) {
             :plugin="activePlugin"
             @open-plugins="selectSection('plugins')"
           />
-          <NowPlayingPanel
-            v-if="activePlugin.id !== NETEASE_PLUGIN_ID && activePlugin.id !== KUGOU_PLUGIN_ID"
-            class="xl:col-start-2 xl:row-start-1"
-            :title="nowPlayingTitle"
-            :subtitle="nowPlayingSubtitle"
-            :cover-url="nowPlayingCoverUrl"
-            :lyrics="activeLyrics"
-            :lyrics-loading="isLoadingLyrics"
-            :lyrics-error="lyricsError"
-            :playback-position="playbackPosition"
-            :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-            :lyrics-preferences="nowPlayingLyricsPreferences"
-            @retry-lyrics="retryLyrics"
-            @seek-playback="seekPlaybackTo"
-            @open-lyrics-settings="openNowPlayingLyricsSettings"
-          />
+          <aside v-if="hasDetailsPanel" class="details-panel relative min-w-0">
+            <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
+            <NowPlayingPanel
+              :title="nowPlayingTitle"
+              :subtitle="nowPlayingSubtitle"
+              :cover-url="nowPlayingCoverUrl"
+              :lyrics="activeLyrics"
+              :lyrics-loading="isLoadingLyrics"
+              :lyrics-error="lyricsError"
+              :playback-position="playbackPosition"
+              :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
+              :lyrics-preferences="nowPlayingLyricsPreferences"
+              @retry-lyrics="retryLyrics"
+              @seek-playback="seekPlaybackTo"
+              @open-lyrics-settings="openNowPlayingLyricsSettings"
+            />
+          </aside>
         </section>
 
         <section
           v-if="activeSection === 'plugins'"
           class="mx-auto w-full max-w-7xl px-4 py-5 lg:px-6"
         >
-          <PluginManager @plugins-changed="updatePluginRecords" />
+          <PluginManager :actions-target="managerActions" @plugins-changed="updatePluginRecords" />
         </section>
 
         <section
@@ -3577,8 +3580,9 @@ function trackSubtitle(track: LocalTrack) {
 
     <div class="drawer-side z-40">
       <label for="app-sidebar" :aria-label="t('Close navigation')" class="drawer-overlay"></label>
-      <aside class="app-sidebar-panel flex min-h-full w-60 flex-col border-r border-base-300 bg-base-100">
-        <div class="flex min-h-16 items-center gap-3 border-b border-base-300 px-4">
+      <aside class="app-sidebar-panel relative flex min-h-full w-60 flex-col border-r border-base-300 bg-base-100">
+        <PanelResizeHandle v-if="!layout.compact" v-model="layout.sidebar" :min="192" :max="360" :label="t('Resize navigation')" class="right-0 hidden min-[1200px]:block" />
+        <div class="flex min-h-16 items-center gap-3 px-4">
           <img class="size-9 shrink-0" :src="fikaLogoUrl" alt="" />
           <div class="min-w-0 truncate text-base font-semibold leading-tight">Fika Music</div>
         </div>
@@ -3605,6 +3609,7 @@ function trackSubtitle(track: LocalTrack) {
                       class="flex min-w-0 flex-1 items-center gap-2 self-stretch px-2 text-left"
                       type="button"
                       data-section-id="local"
+                      :aria-label="t('Local Music')" :title="t('Local Music')"
                       :aria-current="activeSection === 'local' ? 'page' : undefined"
                       @click="selectSection('local')"
                       @dblclick="playLocalMusicFromSidebar"
@@ -3652,6 +3657,7 @@ function trackSubtitle(track: LocalTrack) {
                       ]"
                       :aria-current="activeSection === 'collection' && activeCollectionId === collection.id ? 'page' : undefined"
                       :data-collection-id="collection.id"
+                      :aria-label="collection.name"
                       :title="collection.smartRules
                         ? t('{name} (Smart Collection, {count} tracks)', { name: collection.name, count: collection.itemCount })
                         : t('{name} ({count} tracks)', { name: collection.name, count: collection.itemCount })"
@@ -3677,6 +3683,7 @@ function trackSubtitle(track: LocalTrack) {
                 <button
                   type="button"
                   :data-section-id="section.id"
+                  :aria-label="t(section.label)" :title="t(section.label)"
                   :class="{ 'menu-active': activeSection === section.id }"
                   :aria-current="activeSection === section.id ? 'page' : undefined"
                   @click="selectSection(section.id)"
@@ -3700,6 +3707,7 @@ function trackSubtitle(track: LocalTrack) {
                   activeSection === 'plugin' && activePluginId === plugin.id ? 'page' : undefined
                 "
                 :data-plugin-id="plugin.id"
+                :aria-label="plugin.name"
                 :title="`${plugin.name} (${plugin.id})`"
                 @click="selectPlugin(plugin.id)"
               >
@@ -3716,6 +3724,7 @@ function trackSubtitle(track: LocalTrack) {
               <button
                 type="button"
                 data-section-id="settings"
+                :aria-label="t(settingsSection.label)"
                 :class="{ 'menu-active': activeSection === settingsSection.id }"
                 :aria-current="activeSection === settingsSection.id ? 'page' : undefined"
                 :aria-keyshortcuts="appCommandAriaKeys('openSettings')"

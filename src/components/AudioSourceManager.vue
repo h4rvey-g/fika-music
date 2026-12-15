@@ -39,6 +39,8 @@ import { normalizeError } from "../lib/errors";
 import { currentLocale, t } from "../i18n";
 import ChkszAudioSourceSettings from "./ChkszAudioSourceSettings.vue";
 
+defineProps<{ actionsTarget?: HTMLElement | null }>();
+
 const emit = defineEmits<{
   sourcesChanged: [sources: AudioSourceRecord[]];
 }>();
@@ -461,19 +463,9 @@ function formatTimestamp(timestamp: number) {
 </script>
 
 <template>
-  <section class="overflow-hidden border border-base-300 bg-base-100">
-    <header class="flex flex-col gap-3 border-b border-base-300 p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex min-w-0 items-center gap-3">
-        <div class="flex size-10 shrink-0 items-center justify-center rounded bg-base-200">
-          <AudioLines :size="19" aria-hidden="true" />
-        </div>
-        <div class="min-w-0">
-          <h2 class="text-base font-semibold">{{ t("Audio Sources") }}</h2>
-          <p class="mt-0.5 text-xs text-muted">
-            {{ t(audioSources.length === 1 ? "{count} audio source" : "{count} audio sources", { count: audioSources.length }) }}
-          </p>
-        </div>
-      </div>
+  <section class="rounded-lg bg-base-100">
+    <Teleport :to="actionsTarget ?? 'body'" :disabled="!actionsTarget">
+      <span class="text-xs text-muted">{{ t(audioSources.length === 1 ? "{count} audio source" : "{count} audio sources", { count: audioSources.length }) }}</span>
       <div class="flex flex-wrap gap-2">
         <button
           class="btn btn-square btn-ghost btn-sm"
@@ -519,7 +511,7 @@ function formatTimestamp(timestamp: number) {
           {{ t("Import file") }}
         </button>
       </div>
-    </header>
+    </Teleport>
 
     <dialog
       v-if="isUrlDialogOpen"

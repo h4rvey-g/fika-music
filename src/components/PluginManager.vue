@@ -24,6 +24,8 @@ import type { PluginDiagnostic, PluginRecord } from "../lib/plugin-api";
 import { normalizeError } from "../lib/errors";
 import { currentLocale, t } from "../i18n";
 
+defineProps<{ actionsTarget?: HTMLElement | null }>();
+
 const emit = defineEmits<{
   pluginsChanged: [plugins: PluginRecord[]];
 }>();
@@ -228,17 +230,9 @@ function sourceCount(plugin: PluginRecord) {
 </script>
 
 <template>
-  <section class="rounded border border-base-300 bg-base-100">
-    <div class="flex flex-col gap-3 border-b border-base-300 p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h2 class="flex items-center gap-2 text-base font-semibold">
-          <Plug :size="18" aria-hidden="true" />
-          {{ t("Plugin System") }}
-        </h2>
-        <p class="mt-1 text-sm text-muted">
-          {{ t(plugins.length === 1 ? "{count} installed package" : "{count} installed packages", { count: plugins.length }) }}
-        </p>
-      </div>
+  <section class="rounded-lg bg-base-100">
+    <Teleport :to="actionsTarget ?? 'body'" :disabled="!actionsTarget">
+      <span class="text-xs text-muted">{{ t(plugins.length === 1 ? "{count} installed package" : "{count} installed packages", { count: plugins.length }) }}</span>
       <div class="flex flex-wrap gap-2">
         <button
           class="btn btn-sm"
@@ -260,7 +254,7 @@ function sourceCount(plugin: PluginRecord) {
           {{ t("Install package") }}
         </button>
       </div>
-    </div>
+    </Teleport>
 
     <div v-if="pluginError" role="alert" class="alert alert-error m-4">
       <AlertCircle :size="18" aria-hidden="true" />
