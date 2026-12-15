@@ -164,3 +164,7 @@ html.desktop-lyrics-root #app {
     }
   }
 }
+
+.player-width {
+  width: calc(100vw - var(--safe-area-left) - var(--safe-area-right));
+}

@@ -273,6 +273,21 @@ describe("LibraryBrowser", () => {
       .toBeDefined();
   });
 
+  it("keeps the browsing position while the immersive player covers the list", async () => {
+    const wrapper = mountLibrary(1, true);
+    await flushPromises();
+    virtualizerMocks.scrollToIndex.mockClear();
+    wrapper.element.setAttribute("inert", "");
+    await wrapper.setProps({ activeTrackId: 2 });
+    await flushPromises();
+    expect(virtualizerMocks.scrollToIndex).not.toHaveBeenCalled();
+    wrapper.element.removeAttribute("inert");
+    await wrapper.setProps({ activeTrackId: 1 });
+    await flushPromises();
+    expect(virtualizerMocks.scrollToIndex).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("centers the active track when the virtual list is entered", async () => {
     mountLibrary(2, true);
     await flushPromises();

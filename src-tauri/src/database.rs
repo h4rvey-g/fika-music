@@ -3,7 +3,7 @@ use rusqlite_migration::{Migrations, M};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = 15;
+const CURRENT_SCHEMA_VERSION: i64 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CredentialStoreError {
@@ -388,6 +388,13 @@ fn migrations() -> Migrations<'static> {
                 position_seconds REAL NOT NULL CHECK(position_seconds >= 0)
             );
             ",
+        ),
+        M::up(
+            "CREATE TABLE album_cover_overrides (
+                group_id TEXT PRIMARY KEY,
+                thumbnail BLOB NOT NULL,
+                original BLOB NOT NULL
+            );",
         ),
     ])
 }

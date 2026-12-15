@@ -37,15 +37,11 @@ pub(crate) async fn local_track_playback_details(
     state: State<'_, AppState>,
     track_id: i64,
 ) -> CommandResult<lyrics::LocalTrackPlaybackDetails> {
-    let track = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| AppError::StatePoisoned("db").to_string())?;
-        track_by_id(&db, track_id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| AppError::TrackNotFound(track_id).to_string())?
-    };
+    let track = playback_track(&state, track_id)?;
+    let custom = state
+        .album_art
+        .custom_cover(&library::album_group_id(&track), false)
+        .map_err(|e| e.to_string())?;
     let path = PathBuf::from(&track.file_path);
     if !path.is_file() {
         return Err(AppError::TrackFileMissing(track.file_path).to_string());
@@ -57,34 +53,102 @@ pub(crate) async fn local_track_playback_details(
         track.duration_seconds,
     );
 
-    tauri::async_runtime::spawn_blocking(move || lyrics::resolve_local_track(&path, &query))
-        .await
-        .map_err(|error| format!("playback details task failed: {error}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut details = lyrics::resolve_local_track(&path, &query);
+        details.cover_data_url = custom.or(details.cover_data_url);
+        details
+    })
+    .await
+    .map_err(|error| format!("playback details task failed: {error}"))
+}
+
+fn playback_track(state: &AppState, track_id: i64) -> CommandResult<LocalTrack> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::StatePoisoned("db").to_string())?;
+    track_by_id(&db, track_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| AppError::TrackNotFound(track_id).to_string())
 }
 
 #[tauri::command]
 pub(crate) async fn local_track_cover_data_url(
     state: State<'_, AppState>,
     track_id: i64,
+    original: Option<bool>,
 ) -> CommandResult<Option<String>> {
-    let file_path = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| AppError::StatePoisoned("db").to_string())?;
-        track_by_id(&db, track_id)
-            .map_err(|error| error.to_string())?
-            .map(|track| track.file_path)
-            .ok_or_else(|| AppError::TrackNotFound(track_id).to_string())?
-    };
-    let path = PathBuf::from(&file_path);
-    if !path.is_file() {
-        return Err(AppError::TrackFileMissing(file_path).to_string());
+    let track = playback_track(&state, track_id)?;
+    let original = original.unwrap_or(false);
+    if let Some(custom) = state
+        .album_art
+        .custom_cover(&library::album_group_id(&track), original)
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(Some(custom));
     }
+    let path = PathBuf::from(&track.file_path);
+    if !path.is_file() {
+        return Err(AppError::TrackFileMissing(track.file_path).to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if original {
+            album_art::original_cover_data_url(&path)
+        } else {
+            album_art::embedded_cover_data_url(&path)
+        }
+    })
+    .await
+    .map_err(|error| format!("cover artwork task failed: {error}"))
+}
 
-    tauri::async_runtime::spawn_blocking(move || album_art::embedded_cover_data_url(&path))
-        .await
-        .map_err(|error| format!("cover artwork task failed: {error}"))
+#[tauri::command]
+pub(crate) async fn preview_local_album_cover(
+    state: State<'_, AppState>,
+    track_id: i64,
+    allow_once: bool,
+) -> CommandResult<Option<String>> {
+    let track = playback_track(&state, track_id)?;
+    let target = state
+        .library
+        .lock()
+        .map_err(|_| AppError::StatePoisoned("library").to_string())?
+        .album_target(&library::album_group_id(&track))
+        .map_err(|e| e.to_string())?;
+    let service = Arc::clone(&state.album_art);
+    tauri::async_runtime::spawn_blocking(move || {
+        service
+            .preview_cover(&target, allow_once)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn set_local_album_cover(
+    state: State<'_, AppState>,
+    track_id: i64,
+    data_url: Option<String>,
+) -> CommandResult<(String, Option<String>)> {
+    let track = playback_track(&state, track_id)?;
+    if track
+        .album
+        .as_deref()
+        .is_none_or(|title| title.trim().is_empty())
+    {
+        return Err("Album title is missing".to_owned());
+    }
+    let group_id = library::album_group_id(&track);
+    let service = Arc::clone(&state.album_art);
+    tauri::async_runtime::spawn_blocking(move || {
+        let thumb = service
+            .set_custom_cover(&group_id, data_url.as_deref())
+            .map_err(|e| e.to_string())?;
+        Ok((group_id, thumb))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

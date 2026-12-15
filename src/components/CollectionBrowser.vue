@@ -1,11 +1,11 @@
 <script setup lang="ts">
+import { useAlbumCovers } from "../composables/use-album-covers";
 import {
   computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
-  shallowRef,
   watch,
 } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -138,7 +138,7 @@ const pendingRatingIds = ref(new Set<number>());
 const albumArtSettings = ref<AlbumArtSettings>({ networkEnabled: false });
 const albumArtTask = ref<AlbumArtTaskStatus | null>(null);
 const metadataTask = ref<MetadataLookupTaskStatus | null>(null);
-const albumCovers = shallowRef(new Map<string, AlbumCoverResult>());
+const { albumCovers, setAlbumCover } = useAlbumCovers(scheduleVisibleCovers);
 const networkPermissionOpen = ref(false);
 const networkPermissionDismissed = ref(false);
 const pendingNetworkAction = ref<"backfill" | "metadata" | null>(null);
@@ -916,17 +916,6 @@ async function pumpCoverQueue() {
   }
 }
 
-function setAlbumCover(result: AlbumCoverResult) {
-  const next = new Map(albumCovers.value);
-  next.set(result.groupId, result);
-  while (next.size > 96) {
-    const oldest = next.keys().next().value;
-    if (oldest === undefined) break;
-    next.delete(oldest);
-  }
-  albumCovers.value = next;
-}
-
 function coverResult(group: CollectionAlbumGroup) {
   return group.localAlbumGroupId ? albumCovers.value.get(group.localAlbumGroupId) : undefined;
 }
@@ -1015,6 +1004,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 }
 
 function scrollActiveTrackIntoView() {
+  if (scrollViewport.value?.closest("[inert]")) return;
   const track = visibleTracks.value.find(isActive);
   if (!track || collapsedGroupIds.value.has(groupForTrack(track)?.id ?? "")) return;
   document.getElementById(`collection-row-${track.item.id}`)?.scrollIntoView({ block: "center" });

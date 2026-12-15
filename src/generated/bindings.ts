@@ -8,7 +8,7 @@ export type AlbumCoverCandidate = { releaseGroupId: string, title: string, artis
 
 export type AlbumCoverResult = { groupId: string, status: AlbumCoverStatus, dataUrl: string | null, candidates: Array<AlbumCoverCandidate>, message: string | null, writtenTracks: number, failedTracks: number, };
 
-export type AlbumCoverStatus = "embedded" | "downloaded" | "placeholder" | "authorizationRequired" | "needsReview" | "pending" | "failed";
+export type AlbumCoverStatus = "custom" | "embedded" | "downloaded" | "placeholder" | "authorizationRequired" | "needsReview" | "pending" | "failed";
 
 export type AudioSourceAvailability = { audioSourceId: string, sourceId: string, sourceName: string, quality: SourceQuality, available: boolean | null, latencyMs: number, message: string | null, };
 
@@ -321,6 +321,8 @@ export const TAURI_COMMANDS = {
   localTrackMediaSource: "local_track_media_source",
   localTrackPlaybackDetails: "local_track_playback_details",
   localTrackCoverDataUrl: "local_track_cover_data_url",
+  previewLocalAlbumCover: "preview_local_album_cover",
+  setLocalAlbumCover: "set_local_album_cover",
   resolveRemoteTrackLyrics: "resolve_remote_track_lyrics",
   getPlaybackSession: "get_playback_session",
   replacePlaybackSession: "replace_playback_session",

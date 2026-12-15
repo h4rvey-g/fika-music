@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { provideCoverChanges } from "./composables/use-album-covers";
 import PanelResizeHandle from "./components/PanelResizeHandle.vue";
 import { useWorkspaceLayout, type CollectionViewState } from "./composables/use-workspace-layout";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -9,6 +10,7 @@ import {
   AudioLines,
   Captions,
   Check,
+  ChevronDown,
   ChevronRight,
   Download,
   Ellipsis,
@@ -56,6 +58,8 @@ import KugouSource from "./components/KugouSource.vue";
 import PluginManager from "./components/PluginManager.vue";
 import PluginWorkspace from "./components/PluginWorkspace.vue";
 import NeteaseSource from "./components/NeteaseSource.vue";
+import CoverDialog from "./components/CoverDialog.vue";
+import PlaybackTimeline from "./components/PlaybackTimeline.vue";
 import NowPlayingPanel from "./components/NowPlayingPanel.vue";
 import PlaybackQueue from "./components/PlaybackQueue.vue";
 import NowPlayingLyricsSettings from "./components/NowPlayingLyricsSettings.vue";
@@ -523,6 +527,52 @@ const nowPlayingSubtitle = computed(() => {
     ? [activeOnlineTrack.value.artist, activeOnlineTrack.value.album].filter(Boolean).join(" - ")
     : t("Remote track");
 });
+const immersive = ref(false);
+const exitPlayer = ref<HTMLButtonElement>();
+const trackInfo = ref<HTMLButtonElement>();
+const coverAction = ref<"view" | "change" | "search" | null>(null);
+const coverChange = provideCoverChanges();
+const hasTrack = computed(() => Boolean(activeTrack.value || activeRemoteTitle.value));
+const panelProps = computed(() => ({
+  title: nowPlayingTitle.value,
+  subtitle: nowPlayingSubtitle.value,
+  coverUrl: nowPlayingCoverUrl.value,
+  lyrics: activeLyrics.value,
+  lyricsLoading: isLoadingLyrics.value,
+  lyricsError: lyricsError.value,
+  playbackPosition: playbackPosition.value,
+  lyricsPreferences: nowPlayingLyricsPreferences.value,
+  canRetry: Boolean(activeTrack.value || activeRemoteLyricsQuery.value),
+  hasTrack: hasTrack.value,
+  canChangeCover: Boolean(activeTrack.value?.album?.trim()),
+  onRetryLyrics: retryLyrics,
+  onSeekPlayback: seekPlaybackTo,
+  onOpenLyricsSettings: openNowPlayingLyricsSettings,
+  onExpand: () => setImmersive(true),
+  onCoverAction: (action: typeof coverAction.value) => { coverAction.value = action; },
+}));
+
+async function setImmersive(open: boolean) {
+  if (open === immersive.value) return;
+  immersive.value = open;
+  await nextTick();
+  (open ? exitPlayer : trackInfo).value?.focus({ preventScroll: true });
+}
+
+watch(activePlaybackEntryId, () => { coverAction.value = null; });
+
+async function updateCover(groupId: string, url: string | null) {
+  coverChange.value = { groupId, url };
+  const id = activeTrack.value?.id;
+  if (id == null) return;
+  try {
+    const cover = url ?? await invoke<string | null>(TAURI_COMMANDS.localTrackCoverDataUrl, { trackId: id });
+    if (activeTrack.value?.id === id) nowPlayingCoverUrl.value = cover;
+  } catch (error) {
+    appError.value = normalizeError(error);
+  }
+}
+
 const activeOnlineTrackSupportsLibraryActions = computed(() => {
   const track = activeOnlineTrack.value;
   return Boolean(track?.candidates.some((candidate) =>
@@ -777,6 +827,13 @@ function handleAppShortcut(event: KeyboardEvent) {
     return;
   }
   if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === "Escape" && immersive.value && !coverAction.value) {
+    if (playbackQueueOpen.value) playbackQueueOpen.value = false;
+    else if (playbackOptionsMenu.value?.open) closePlaybackOptionsMenu();
+    else void setImmersive(false);
+    event.preventDefault();
+    return;
+  }
   const match = matchKeyboardShortcut(event);
   if (!match || (event.repeat && !match.shortcut.allowRepeat)) return;
 
@@ -1025,6 +1082,7 @@ function locationsMatch(left: AppLocation, right: AppLocation) {
 }
 
 function applyLocation(location: AppLocation) {
+  immersive.value = false;
   activeSection.value = location.section;
   activePluginId.value = location.pluginId;
   activeCollectionId.value = location.collectionId;
@@ -1568,6 +1626,7 @@ function resetPlaybackDetails(
 }
 
 async function loadLocalTrackPlaybackDetails(track: LocalTrack, reset = true) {
+  const lastChange = coverChange.value;
   const generation = reset
     ? resetPlaybackDetails(null)
     : ++playbackDetailsGeneration;
@@ -1582,7 +1641,7 @@ async function loadLocalTrackPlaybackDetails(track: LocalTrack, reset = true) {
     if (generation !== playbackDetailsGeneration || activeTrack.value?.id !== track.id) {
       return;
     }
-    nowPlayingCoverUrl.value = details.coverDataUrl;
+    if (lastChange === coverChange.value) nowPlayingCoverUrl.value = details.coverDataUrl;
     activeLyrics.value = details.lyrics;
     lyricsError.value = details.lyricsError;
   } catch (error) {
@@ -1673,12 +1732,18 @@ function showRestoredPlaybackItem(item: PlaybackQueueItem) {
     activeTrack.value = item.track;
     activeOnlineTrack.value = null;
     activeRemoteTitle.value = null;
+    const generation = resetPlaybackDetails(null);
+    const lastChange = coverChange.value;
+    void invoke<string | null>(TAURI_COMMANDS.localTrackCoverDataUrl, { trackId: item.track.id })
+      .then((url) => {
+        if (generation === playbackDetailsGeneration && lastChange === coverChange.value) nowPlayingCoverUrl.value = url;
+      }).catch(() => undefined);
     return;
   }
   activeTrack.value = null;
   activeOnlineTrack.value = item.track;
   activeRemoteTitle.value = item.track.title;
-  nowPlayingCoverUrl.value = item.track.coverUrl;
+  resetPlaybackDetails(item.track.coverUrl);
 }
 
 async function initializePlaybackSession() {
@@ -1919,6 +1984,7 @@ function favoriteActiveOnlineTrack() {
 function addActiveOnlineTrackToPlaylist() {
   closePlaybackOptionsMenu();
   const track = activeOnlineTrack.value;
+  immersive.value = false;
   if (track) void onlineMusic.value?.openPlaylistPicker(track);
 }
 
@@ -2512,10 +2578,6 @@ function seekPlaybackBy(offset: number) {
   return true;
 }
 
-function seekPlayback(event: Event) {
-  seekPlaybackTo(Number((event.currentTarget as HTMLInputElement).value));
-}
-
 async function onAudioError() {
   // During startup the pending play() promise handles the same media error.
   if (isPreparingPlayback.value || activePlaybackEntryId.value !== playbackSession.value?.current?.id) return;
@@ -2601,16 +2663,6 @@ function clearFailedOnlinePlayback(trackKey: string) {
   failedOnlineUrls.deleteWhere((key) => key.startsWith(`${trackKey}::`));
 }
 
-function formatPlaybackTime(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds < 0) {
-    return "--:--";
-  }
-
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.floor(seconds % 60);
-  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
-}
-
 function trackSubtitle(track: LocalTrack) {
   return [track.artist, track.album].filter(Boolean).join(" - ") || track.fileName;
 }
@@ -2623,10 +2675,11 @@ function trackSubtitle(track: LocalTrack) {
     :style="{ '--sidebar-width': `${layout.sidebar}px`, '--panel-width': `${layout.panel}px` }"
     :class="{ 'compact-navigation': layout.compact, 'details-hidden': layout.hidePanel }"
   >
-    <input id="app-sidebar" v-model="sidebarOpen" type="checkbox" class="drawer-toggle" />
+    <input id="app-sidebar" v-model="sidebarOpen" :disabled="immersive" type="checkbox" class="drawer-toggle" />
 
     <div class="drawer-content flex h-full min-h-0 min-w-0 flex-col">
-      <header class="navbar app-header z-30 shrink-0 flex-wrap gap-y-2 border-b border-base-300 bg-base-100 px-3 sm:px-4 lg:px-6">
+      <div class="relative flex min-h-0 flex-1 flex-col">
+      <header :inert="immersive" class="navbar app-header z-30 shrink-0 flex-wrap gap-y-2 border-b border-base-300 bg-base-100 px-3 sm:px-4 lg:px-6">
         <div class="navbar-start min-w-0 flex-1 gap-2 sm:gap-3">
           <label
             for="app-sidebar"
@@ -2708,6 +2761,7 @@ function trackSubtitle(track: LocalTrack) {
       </header>
 
       <main
+        :inert="immersive"
         class="min-h-0 flex-1"
         :class="activeSection === 'local' || activeSection === 'collection' ? 'overflow-hidden' : 'overflow-y-auto'"
       >
@@ -2766,21 +2820,7 @@ function trackSubtitle(track: LocalTrack) {
 
             <aside v-if="!layout.hidePanel && (activeSection === 'local' || activeSection === 'collection')" class="relative hidden min-h-0 flex-col min-[1000px]:flex">
               <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-              <NowPlayingPanel
-                fill-height
-                :title="nowPlayingTitle"
-                :subtitle="nowPlayingSubtitle"
-                :cover-url="nowPlayingCoverUrl"
-                :lyrics="activeLyrics"
-                :lyrics-loading="isLoadingLyrics"
-                :lyrics-error="lyricsError"
-                :playback-position="playbackPosition"
-                :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-                :lyrics-preferences="nowPlayingLyricsPreferences"
-                @retry-lyrics="retryLyrics"
-                @seek-playback="seekPlaybackTo"
-                @open-lyrics-settings="openNowPlayingLyricsSettings"
-              />
+              <NowPlayingPanel v-if="!immersive" v-bind="panelProps" fill-height />
             </aside>
           </div>
         </section>
@@ -2841,20 +2881,7 @@ function trackSubtitle(track: LocalTrack) {
             />
             <aside v-if="activeSection === 'online'" class="details-panel relative min-w-0 min-[1000px]:sticky min-[1000px]:top-4">
               <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-              <NowPlayingPanel
-                :title="nowPlayingTitle"
-                :subtitle="nowPlayingSubtitle"
-                :cover-url="nowPlayingCoverUrl"
-                :lyrics="activeLyrics"
-                :lyrics-loading="isLoadingLyrics"
-                :lyrics-error="lyricsError"
-                :playback-position="playbackPosition"
-                :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-                :lyrics-preferences="nowPlayingLyricsPreferences"
-                @retry-lyrics="retryLyrics"
-                @seek-playback="seekPlaybackTo"
-                @open-lyrics-settings="openNowPlayingLyricsSettings"
-              />
+              <NowPlayingPanel v-if="!immersive" v-bind="panelProps" />
             </aside>
           </div>
         </section>
@@ -2892,20 +2919,7 @@ function trackSubtitle(track: LocalTrack) {
           />
           <aside v-if="hasDetailsPanel" class="details-panel relative min-w-0">
             <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-            <NowPlayingPanel
-              :title="nowPlayingTitle"
-              :subtitle="nowPlayingSubtitle"
-              :cover-url="nowPlayingCoverUrl"
-              :lyrics="activeLyrics"
-              :lyrics-loading="isLoadingLyrics"
-              :lyrics-error="lyricsError"
-              :playback-position="playbackPosition"
-              :can-retry="Boolean(activeTrack || activeRemoteLyricsQuery)"
-              :lyrics-preferences="nowPlayingLyricsPreferences"
-              @retry-lyrics="retryLyrics"
-              @seek-playback="seekPlaybackTo"
-              @open-lyrics-settings="openNowPlayingLyricsSettings"
-            />
+            <NowPlayingPanel v-if="!immersive" v-bind="panelProps" />
           </aside>
         </section>
 
@@ -3189,6 +3203,24 @@ function trackSubtitle(track: LocalTrack) {
           </div>
         </section>
       </main>
+      <section v-if="immersive" class="player-width absolute inset-y-0 right-0 z-30 bg-base-100 pt-[var(--safe-area-top)]" :aria-label="t('Immersive player')">
+        <button
+          ref="exitPlayer" type="button" class="btn btn-circle btn-ghost absolute top-[calc(0.75rem+var(--safe-area-top))] left-3 z-10"
+          :title="t('Exit immersive player')" :aria-label="t('Exit immersive player')" aria-keyshortcuts="Escape"
+          @click="setImmersive(false)"
+        >
+          <ChevronDown :size="24" />
+        </button>
+        <NowPlayingPanel v-bind="panelProps" immersive />
+      </section>
+      </div>
+
+      <CoverDialog
+        v-if="coverAction"
+        :action="coverAction" :title="activeTrack?.album || nowPlayingTitle"
+        :track-id="activeTrack?.id" :cover-url="nowPlayingCoverUrl"
+        @close="coverAction = null" @changed="updateCover"
+      />
 
       <div
         v-if="appUpdater.notificationVisible.value && appUpdater.availableUpdate.value && activeSection !== 'settings'"
@@ -3233,14 +3265,20 @@ function trackSubtitle(track: LocalTrack) {
       />
 
       <footer
+        :class="{ 'player-width self-end': immersive }"
         class="app-footer z-30 shrink-0 border-t border-base-300 bg-base-100/95 backdrop-blur"
         :aria-label="t('Playback bar')"
       >
         <div
           class="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_minmax(13rem,1.4fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(15rem,1.5fr)_minmax(11rem,1fr)] lg:px-6"
         >
-          <div class="flex min-w-0 items-center gap-3" data-testid="playback-track-info">
-            <div class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded bg-base-200 sm:size-11">
+          <button
+            ref="trackInfo" type="button" class="flex min-w-0 items-center gap-3 rounded text-left enabled:cursor-pointer enabled:hover:text-primary"
+            data-testid="playback-track-info" :disabled="!hasTrack && !immersive"
+            :title="immersive ? t('Exit immersive player') : t('Open immersive player')"
+            :aria-expanded="immersive" @click="setImmersive(!immersive)"
+          >
+            <span class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded bg-base-200 sm:size-11">
               <img
                 v-if="nowPlayingCoverUrl"
                 class="size-full object-cover"
@@ -3248,13 +3286,13 @@ function trackSubtitle(track: LocalTrack) {
                 alt=""
               />
               <Music2 v-else :size="21" aria-hidden="true" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-medium">{{ nowPlayingTitle }}</div>
-              <div class="truncate text-xs text-muted">{{ nowPlayingSubtitle }}</div>
-              <div v-if="sourceChangeMessage" class="truncate text-xs text-warning">{{ sourceChangeMessage }}</div>
-            </div>
-          </div>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-medium">{{ nowPlayingTitle }}</span>
+              <span class="block truncate text-xs text-muted">{{ nowPlayingSubtitle }}</span>
+              <span v-if="sourceChangeMessage" class="block truncate text-xs text-warning">{{ sourceChangeMessage }}</span>
+            </span>
+          </button>
 
           <div
             class="col-span-2 flex min-w-0 flex-col gap-1.5 md:col-span-1 md:col-start-2 md:row-start-1"
@@ -3321,27 +3359,10 @@ function trackSubtitle(track: LocalTrack) {
               </div>
             </div>
 
-            <div class="flex min-w-0 items-center gap-2">
-              <span class="hidden w-9 text-right text-xs tabular-nums text-muted sm:block">
-                {{ formatPlaybackTime(playbackPosition) }}
-              </span>
-              <input
-                class="range range-sm min-h-6 min-w-0 flex-1"
-                type="range"
-                min="0"
-                :max="Math.max(playbackDuration, 1)"
-                step="0.1"
-                :value="playbackPosition"
-                :disabled="!audioUrl || playbackDuration <= 0"
-                :aria-label="t('Seek playback')"
-                :aria-keyshortcuts="appCommandAriaKeys(['seekBackward', 'seekForward'])"
-                :aria-valuetext="t('{position} of {duration}', { position: formatPlaybackTime(playbackPosition), duration: formatPlaybackTime(playbackDuration) })"
-                @input="seekPlayback"
-              />
-              <span class="hidden w-9 text-xs tabular-nums text-muted sm:block">
-                {{ formatPlaybackTime(playbackDuration) }}
-              </span>
-            </div>
+            <PlaybackTimeline
+              :key="audioUrl || ''" :audio="audioElement" :position="playbackPosition" :duration="playbackDuration"
+              :shortcuts="appCommandAriaKeys(['seekBackward', 'seekForward'])" @seek="seekPlaybackTo"
+            />
           </div>
 
           <div
@@ -3388,12 +3409,12 @@ function trackSubtitle(track: LocalTrack) {
               </button>
             </div>
 
-            <div class="tooltip tooltip-top" :data-tip="t('Add to My Favorite Music')">
+            <div v-if="activeOnlineTrackSupportsLibraryActions && activeOnlineTrack" class="tooltip tooltip-top" :data-tip="t('Add to My Favorite Music')">
               <button
                 class="btn btn-square btn-ghost btn-sm"
                 type="button"
-                :disabled="!activeOnlineTrackSupportsLibraryActions || activeOnlineFavoritePending"
-                :aria-label="activeOnlineTrack ? t('Add {title} to My Favorite Music', { title: activeOnlineTrack.title }) : t('Favorite current online track')"
+                :disabled="activeOnlineFavoritePending"
+                :aria-label="t('Add {title} to My Favorite Music', { title: activeOnlineTrack.title })"
                 :aria-pressed="activeOnlineTrackIsFavorite"
                 :title="t('Add to My Favorite Music')"
                 @click="favoriteActiveOnlineTrack"
@@ -3445,6 +3466,7 @@ function trackSubtitle(track: LocalTrack) {
             </div>
 
             <details
+              v-if="activeOnlineTrack || !hasTrack"
               ref="playbackOptionsMenu"
               class="dropdown dropdown-end dropdown-top"
               data-testid="playback-options-menu"
@@ -3461,11 +3483,11 @@ function trackSubtitle(track: LocalTrack) {
                 role="menu"
                 :aria-label="t('More playback options')"
               >
-                <li>
+                <li v-if="activeOnlineTrack">
                   <button
                     type="button"
-                    :disabled="!activeOnlineTrack || activeOnlineDownloadPending"
-                    :aria-label="activeOnlineTrack ? t('Download {title}', { title: activeOnlineTrack.title }) : t('Download current online track')"
+                    :disabled="activeOnlineDownloadPending"
+                    :aria-label="t('Download {title}', { title: activeOnlineTrack.title })"
                     @click="downloadActiveOnlineTrack"
                   >
                     <RefreshCw v-if="activeOnlineDownloadPending" class="animate-spin" :size="16" aria-hidden="true" />
@@ -3473,11 +3495,11 @@ function trackSubtitle(track: LocalTrack) {
                     <span>{{ t("Download") }}</span>
                   </button>
                 </li>
-                <li>
+                <li v-if="activeOnlineTrackSupportsLibraryActions && activeOnlineTrack">
                   <button
                     type="button"
-                    :disabled="!activeOnlineTrackSupportsLibraryActions || activeOnlinePlaylistPending"
-                    :aria-label="activeOnlineTrack ? t('Add {title} to a Playlist', { title: activeOnlineTrack.title }) : t('Add current online track to a Playlist')"
+                    :disabled="activeOnlinePlaylistPending"
+                    :aria-label="t('Add {title} to a Playlist', { title: activeOnlineTrack.title })"
                     @click="addActiveOnlineTrackToPlaylist"
                   >
                     <RefreshCw v-if="activeOnlinePlaylistPending" class="animate-spin" :size="16" aria-hidden="true" />
@@ -3578,7 +3600,7 @@ function trackSubtitle(track: LocalTrack) {
       </footer>
     </div>
 
-    <div class="drawer-side z-40">
+    <div class="drawer-side z-40" :inert="immersive" :class="{ 'invisible!': immersive }">
       <label for="app-sidebar" :aria-label="t('Close navigation')" class="drawer-overlay"></label>
       <aside class="app-sidebar-panel relative flex min-h-full w-60 flex-col border-r border-base-300 bg-base-100">
         <PanelResizeHandle v-if="!layout.compact" v-model="layout.sidebar" :min="192" :max="360" :label="t('Resize navigation')" class="right-0 hidden min-[1200px]:block" />

@@ -959,6 +959,66 @@ describe("application shell", () => {
     wrapper.unmount();
   });
 
+  it("opens a local track in the immersive player and returns to the mounted library", async () => {
+    mockPlaybackSession.current = playbackItem({ kind: "local", trackId: 1 });
+    syncMockPlaybackSession();
+    const wrapper = mount(App);
+    await flushPromises();
+    const library = wrapper.getComponent({ name: "LibraryBrowser" }).element;
+    const actions = wrapper.get('[data-testid="playback-actions"]');
+    expect(actions.find('[data-testid="playback-options-menu"]').exists()).toBe(false);
+    expect(actions.find('[aria-label*="Favorite"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="playback-track-info"]').trigger("click");
+    expect(wrapper.get('[aria-label="Immersive player"]').text()).toContain("Track 1");
+    expect(wrapper.getComponent({ name: "NowPlayingPanel" }).props("immersive")).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[aria-label="Immersive player"]').exists()).toBe(false);
+    expect(wrapper.getComponent({ name: "LibraryBrowser" }).element).toBe(library);
+    wrapper.unmount();
+  });
+
+  it("shows online playback actions only for supported tracks", async () => {
+    mockPlaybackSession.current = playbackItem({ kind: "online", track: createOnlineTrack() });
+    syncMockPlaybackSession();
+    const wrapper = mount(App);
+    await flushPromises();
+    const actions = wrapper.get('[data-testid="playback-actions"]');
+    expect(actions.find('[aria-label="Add Song to My Favorite Music"]').exists()).toBe(true);
+    expect(actions.find('[aria-label="Download Song"]').exists()).toBe(true);
+    expect(actions.find('[aria-label="Add Song to a Playlist"]').exists()).toBe(true);
+    expect(wrapper.find('[aria-label="Change cover"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("previews a local album cover only after authorization and saves only on confirmation", async () => {
+    mockPlaybackSession.current = playbackItem({ kind: "local", trackId: 1 });
+    syncMockPlaybackSession();
+    const defaultInvoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "get_album_art_settings") return Promise.resolve({ networkEnabled: false });
+      if (command === "preview_local_album_cover") return Promise.resolve("preview.jpg");
+      if (command === "set_local_album_cover") return Promise.resolve(["album:1", "thumb.jpg"]);
+      return defaultInvoke?.(command, args);
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('button[aria-label="Search for cover"]').trigger("click");
+    await flushPromises();
+    expect(tauriMocks.invoke).not.toHaveBeenCalledWith("preview_local_album_cover", expect.anything());
+    await wrapper.get("dialog .btn-primary").trigger("click");
+    await flushPromises();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("preview_local_album_cover", { trackId: 1, allowOnce: true });
+    expect(tauriMocks.invoke).not.toHaveBeenCalledWith("set_album_art_network_enabled", expect.anything());
+    expect(wrapper.get("dialog img").attributes("src")).toBe("preview.jpg");
+    expect(tauriMocks.invoke).not.toHaveBeenCalledWith("set_local_album_cover", expect.anything());
+    await wrapper.get("dialog .btn-primary").trigger("click");
+    await flushPromises();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("set_local_album_cover", { trackId: 1, dataUrl: "preview.jpg" });
+    expect(wrapper.get('[data-testid="playback-track-info"] img').attributes("src")).toBe("thumb.jpg");
+    wrapper.unmount();
+  });
+
   it("keeps a restored position when closing the app without starting audio", async () => {
     mockPlaybackSession.current = playbackItem({ kind: "local", trackId: 1 });
     mockPlaybackSession.positionSeconds = 42;

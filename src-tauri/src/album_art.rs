@@ -49,6 +49,7 @@ const MAX_TASK_RESULTS: usize = 100;
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "bindings.ts")]
 pub enum AlbumCoverStatus {
+    Custom,
     Embedded,
     Downloaded,
     Placeholder,
@@ -317,11 +318,93 @@ impl AlbumArtService {
         })
     }
 
+    pub(crate) fn custom_cover(
+        &self,
+        group_id: &str,
+        original: bool,
+    ) -> Result<Option<String>, AlbumArtError> {
+        let sql = if original {
+            "SELECT original FROM album_cover_overrides WHERE group_id = ?1"
+        } else {
+            "SELECT thumbnail FROM album_cover_overrides WHERE group_id = ?1"
+        };
+        let bytes: Option<Vec<u8>> = self
+            .db
+            .lock()
+            .map_err(|_| AlbumArtError::StatePoisoned("db"))?
+            .query_row(sql, [group_id], |row| row.get(0))
+            .optional()?;
+        Ok(bytes.as_deref().and_then(image_data_url))
+    }
+
+    pub(crate) fn set_custom_cover(
+        &self,
+        group_id: &str,
+        data_url: Option<&str>,
+    ) -> Result<Option<String>, AlbumArtError> {
+        let Some(data_url) = data_url else {
+            self.db
+                .lock()
+                .map_err(|_| AlbumArtError::StatePoisoned("db"))?
+                .execute(
+                    "DELETE FROM album_cover_overrides WHERE group_id = ?1",
+                    [group_id],
+                )?;
+            return Ok(None);
+        };
+        let bytes = data_url
+            .split_once(',')
+            .filter(|(prefix, data)| {
+                matches!(*prefix, "data:image/jpeg;base64" | "data:image/png;base64")
+                    && data.len() <= MAX_SOURCE_IMAGE_BYTES.div_ceil(3) * 4
+            })
+            .and_then(|(_, data)| BASE64_STANDARD.decode(data).ok())
+            .filter(|bytes| {
+                bytes.len() <= MAX_SOURCE_IMAGE_BYTES
+                    && matches!(
+                        image::guess_format(bytes),
+                        Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png)
+                    )
+            })
+            .ok_or_else(|| {
+                AlbumArtError::InvalidResponse("Expected a JPEG or PNG up to 4 MB".to_owned())
+            })?;
+        let jpeg = normalize_jpeg(&bytes, false)?;
+        self.db.lock().map_err(|_| AlbumArtError::StatePoisoned("db"))?.execute(
+            "INSERT OR REPLACE INTO album_cover_overrides (group_id, thumbnail, original) VALUES (?1, ?2, ?3)",
+            params![group_id, jpeg, bytes],
+        )?;
+        Ok(Some(jpeg_data_url(&jpeg)))
+    }
+
+    pub(crate) fn preview_cover(
+        &self,
+        target: &LibraryAlbumTarget,
+        allow_once: bool,
+    ) -> Result<Option<String>, AlbumArtError> {
+        if !allow_once && !self.settings()?.network_enabled {
+            return Err(AlbumArtError::AuthorizationRequired);
+        }
+        for candidate in self.search_album_candidates(target)? {
+            if let Some(jpeg) = self.download_release_group_cover(&candidate.release_group_id)? {
+                return Ok(Some(jpeg_data_url(&jpeg)));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn resolve_album(
         &self,
         target: &LibraryAlbumTarget,
         selected_release_group_id: Option<&str>,
     ) -> Result<AlbumCoverResult, AlbumArtError> {
+        if let Some(data_url) = self.custom_cover(&target.group_id, false)? {
+            return Ok(AlbumCoverResult {
+                data_url: Some(data_url),
+                status: AlbumCoverStatus::Custom,
+                ..placeholder_result(&target.group_id, None)
+            });
+        }
         if let Some(cached) = self.covers.get(&target.group_id) {
             return Ok(AlbumCoverResult {
                 group_id: target.group_id.clone(),
@@ -825,7 +908,9 @@ impl AlbumArtService {
                     let result_status = result.as_ref().ok().map(|result| result.status);
                     match result {
                         Ok(result) => match result.status {
-                            AlbumCoverStatus::Embedded => status.embedded += 1,
+                            AlbumCoverStatus::Embedded | AlbumCoverStatus::Custom => {
+                                status.embedded += 1
+                            }
                             AlbumCoverStatus::Downloaded => status.downloaded += 1,
                             AlbumCoverStatus::Placeholder => status.not_found += 1,
                             AlbumCoverStatus::NeedsReview => status.needs_review += 1,
@@ -835,7 +920,10 @@ impl AlbumArtService {
                         },
                         Err(_) => status.failed += 1,
                     }
-                    let noteworthy = result_status != Some(AlbumCoverStatus::Embedded);
+                    let noteworthy = !matches!(
+                        result_status,
+                        Some(AlbumCoverStatus::Embedded | AlbumCoverStatus::Custom)
+                    );
                     if noteworthy || status.processed % 25 == 0 || status.processed == status.total
                     {
                         progress(status.clone());
@@ -1330,6 +1418,24 @@ impl Drop for InFlightGuard<'_> {
 enum WriteOutcome {
     Changed,
     Unchanged,
+}
+
+fn image_data_url(bytes: &[u8]) -> Option<String> {
+    let mime = match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::WebP => "image/webp",
+        image::ImageFormat::Gif => "image/gif",
+        _ => return None,
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
+}
+
+pub(crate) fn original_cover_data_url(path: &Path) -> Option<String> {
+    image_data_url(&embedded_cover_bytes(path)?)
 }
 
 pub(crate) fn embedded_cover_data_url(path: &Path) -> Option<String> {
@@ -2504,6 +2610,42 @@ mod tests {
                 Some(5),
                 Some(2),
             ),
+        );
+    }
+
+    #[test]
+    fn album_override_should_restore_without_touching_files() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::database::initialize(&mut db).unwrap();
+        let library = LibraryService::load(&db).unwrap();
+        let service =
+            AlbumArtService::new(Arc::new(Mutex::new(db)), Arc::new(Mutex::new(library))).unwrap();
+        let target = LibraryAlbumTarget {
+            group_id: "album".to_owned(),
+            title: "Album".to_owned(),
+            album_artist: "Artist".to_owned(),
+            year: None,
+            tracks: vec![local_track(1, None)],
+        };
+        assert!(matches!(
+            service.preview_cover(&target, false),
+            Err(AlbumArtError::AuthorizationRequired)
+        ));
+        let original = jpeg_data_url(&jpeg_fixture(600, 600));
+        let thumb = service.set_custom_cover("album", Some(&original)).unwrap();
+        assert!(service
+            .set_custom_cover("album", Some("data:image/jpeg;base64,YQ=="))
+            .is_err());
+        assert_eq!(
+            service.resolve_album(&target, None).unwrap().data_url,
+            thumb
+        );
+        assert_eq!(service.custom_cover("album", true).unwrap(), Some(original));
+        service.set_custom_cover("album", None).unwrap();
+        assert_eq!(service.custom_cover("album", false).unwrap(), None);
+        assert_eq!(
+            service.resolve_album(&target, None).unwrap().status,
+            AlbumCoverStatus::AuthorizationRequired
         );
     }
 

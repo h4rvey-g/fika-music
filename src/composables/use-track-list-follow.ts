@@ -59,7 +59,7 @@ export function useTrackListFollow({
   }
 
   async function requestLocate(behavior: TrackListScrollBehavior) {
-    if (!isFollowing.value || !isActive()) {
+    if (!isFollowing.value || !isActive() || viewport.value?.closest("[inert]")) {
       return false;
     }
     const generation = ++requestGeneration;

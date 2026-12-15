@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { Disc3, RefreshCw, Settings } from "@lucide/vue";
+import { Disc3, ImagePlus, Maximize2, RefreshCw, Search, Settings } from "@lucide/vue";
 import type { ResolvedLyrics } from "../generated/bindings";
 import {
   DEFAULT_NOW_PLAYING_LYRICS_PREFERENCES,
@@ -21,6 +21,9 @@ const props = withDefaults(defineProps<{
   playbackPosition: number;
   canRetry: boolean;
   fillHeight?: boolean;
+  immersive?: boolean;
+  hasTrack?: boolean;
+  canChangeCover?: boolean;
   lyricsPreferences?: NowPlayingLyricsPreferences;
 }>(), {
   fillHeight: false,
@@ -29,6 +32,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   retryLyrics: [];
+  expand: [];
+  coverAction: [action: "view" | "change" | "search"];
   seekPlayback: [position: number];
   openLyricsSettings: [];
 }>();
@@ -139,13 +144,14 @@ function resetLyricDrag() {
 function lyricLineStyle(index: number) {
   const active = index === displayedLyricIndex.value;
   const preferences = props.lyricsPreferences;
+  const size = props.immersive ? preferences.fontSize * 1.5 : preferences.fontSize;
   return {
     color: nowPlayingLyricsColor(
       active ? preferences.activeColor : preferences.inactiveColor,
     ),
-    fontSize: `${preferences.fontSize}px`,
+    fontSize: `${size}px`,
     fontWeight: active ? preferences.activeFontWeight : 400,
-    lineHeight: `${Math.max(24, Math.round(preferences.fontSize * 1.4))}px`,
+    lineHeight: `${Math.max(24, Math.round(size * 1.4))}px`,
     opacity: active ? 1 : preferences.inactiveOpacity,
     paddingBlock: `${preferences.lineGap / 2}px`,
   };
@@ -244,11 +250,21 @@ watch(
   },
 );
 
-watch(activeLyricIndex, async (index) => {
-  if (index < 0 || lyricDragState) {
-    return;
-  }
+watch(activeLyricIndex, async (_, previous) => {
   await nextTick();
+  centerActiveLine(previous === undefined ? "instant" : "smooth");
+}, { immediate: true });
+
+watch(lyricsViewport, (viewport, _, onCleanup) => {
+  if (!viewport || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => centerActiveLine("instant"));
+  observer.observe(viewport);
+  onCleanup(() => observer.disconnect());
+});
+
+function centerActiveLine(behavior: ScrollBehavior) {
+  const index = activeLyricIndex.value;
+  if (index < 0 || lyricDragState) return;
   const viewport = lyricsViewport.value;
   const activeLine = viewport?.querySelector<HTMLElement>(
     `[data-lyric-index="${index}"]`,
@@ -261,46 +277,70 @@ watch(activeLyricIndex, async (index) => {
     activeLine.offsetTop - (viewport.clientHeight - activeLine.offsetHeight) / 2,
   );
   if (typeof viewport.scrollTo === "function") {
-    viewport.scrollTo({ top, behavior: "smooth" });
+    viewport.scrollTo({ top, behavior });
   } else {
     viewport.scrollTop = top;
   }
-});
+}
 </script>
 
 <template>
   <section
-    class="flex min-h-0 flex-col overflow-hidden rounded-lg bg-base-100"
-    :class="fillHeight ? 'h-full' : 'h-[36rem]'"
+    class="relative isolate flex min-h-0 min-w-0 flex-col overflow-hidden"
+    :class="immersive
+      ? 'h-full items-center justify-center gap-4 px-5 py-4 md:flex-row md:gap-[6vw] md:px-[8vw] md:py-[7vh]'
+      : ['rounded-lg bg-base-100', fillHeight ? 'h-full' : 'h-[36rem]']"
     :aria-label="t('Now playing details')"
   >
-    <div class="grid shrink-0 place-items-center p-4">
-      <img
-        v-if="coverUrl"
-        class="aspect-square w-44 max-w-full rounded object-cover shadow-sm"
-        :src="coverUrl"
-        :alt="t('{title} cover', { title })"
-      />
+    <img v-if="coverUrl && immersive" :src="coverUrl" alt="" class="pointer-events-none absolute inset-0 -z-10 size-full scale-125 object-cover opacity-30 blur-3xl" />
+    <div :class="immersive ? 'flex w-full min-w-0 shrink-0 flex-col items-center gap-3 md:w-[38%] md:max-w-lg md:items-start md:gap-6' : 'shrink-0 p-4 pb-3'">
       <div
-        v-else
-        class="grid aspect-square w-44 max-w-full place-items-center rounded border border-base-300 bg-base-100 text-base-content/35"
-        aria-hidden="true"
+        class="group relative aspect-square max-w-full rounded-xl shadow-lg"
+        :class="immersive ? 'w-[min(54vw,29dvh)] md:w-[min(100%,56dvh)]' : 'mx-auto w-[min(100%,34dvh)]'"
       >
-        <Disc3 :size="52" :stroke-width="1.25" />
+        <button
+          type="button"
+          class="grid size-full place-items-center overflow-hidden rounded-xl bg-base-200 enabled:cursor-pointer"
+          :disabled="immersive ? !coverUrl : !hasTrack"
+          :aria-label="immersive ? t('View original cover') : t('Open immersive player')"
+          @click="immersive ? emit('coverAction', 'view') : emit('expand')"
+        >
+          <img v-if="coverUrl" class="size-full object-cover" :src="coverUrl" :alt="t('{title} cover', { title })" />
+          <span v-else class="grid size-full place-items-center bg-linear-to-br from-primary/20 via-base-200 to-secondary/20 text-base-content/35">
+            <Disc3 class="size-2/5" :stroke-width="0.7" aria-hidden="true" />
+          </span>
+        </button>
+        <div
+          v-if="canChangeCover || (coverUrl && !immersive)"
+          class="absolute right-2 bottom-2 flex gap-1 rounded-full bg-base-100/95 p-1 shadow-sm transition-opacity pointer-fine:opacity-0 group-focus-within:opacity-100! group-hover:opacity-100!"
+        >
+          <button v-if="canChangeCover" type="button" class="btn btn-circle btn-ghost btn-sm" :aria-label="t('Change cover')" :title="t('Change cover')" @click="emit('coverAction', 'change')">
+            <ImagePlus :size="16" />
+          </button>
+          <button v-if="canChangeCover" type="button" class="btn btn-circle btn-ghost btn-sm" :aria-label="t('Search for cover')" :title="t('Search for cover')" @click="emit('coverAction', 'search')">
+            <Search :size="16" />
+          </button>
+          <button v-if="coverUrl && !immersive" type="button" class="btn btn-circle btn-ghost btn-sm" :aria-label="t('View original cover')" :title="t('View original cover')" @click="emit('coverAction', 'view')">
+            <Maximize2 :size="16" />
+          </button>
+        </div>
+      </div>
+      <div class="w-full min-w-0" :class="immersive ? 'text-center md:text-left' : 'mt-4'">
+        <div class="truncate font-semibold" :class="immersive ? 'text-xl md:text-3xl' : 'text-sm'" :title="title">{{ title }}</div>
+        <div class="mt-0.5 truncate text-muted" :class="immersive ? 'text-sm md:mt-2 md:text-lg' : 'text-xs'" :title="subtitle">{{ subtitle }}</div>
       </div>
     </div>
 
-    <div class="shrink-0 px-4 pb-3">
-      <div class="truncate text-sm font-semibold" :title="title">{{ title }}</div>
-      <div class="mt-0.5 truncate text-xs text-muted" :title="subtitle">
-        {{ subtitle }}
-      </div>
-    </div>
-
-    <div class="relative h-64 min-h-0 flex-1">
+    <div
+      class="relative min-h-0 min-w-0 flex-1"
+      :class="[
+        immersive ? 'w-full md:h-full md:max-w-2xl' : 'h-64',
+        { 'mask-[linear-gradient(transparent,black_12%,black_88%,transparent)]': immersive && canDragLyrics },
+      ]"
+    >
       <div
         ref="lyricsViewport"
-        class="relative h-full overflow-y-auto px-4 text-center"
+        class="relative h-full overflow-y-auto px-4 text-center [container-type:size]"
         :class="[
           canDragLyrics ? 'cursor-grab touch-none select-none' : 'scroll-smooth',
           isDraggingLyrics ? 'cursor-grabbing scroll-auto' : '',
@@ -316,7 +356,7 @@ watch(activeLyricIndex, async (index) => {
       >
         <div
           v-if="lyricsLoading"
-          class="flex h-full min-h-48 items-center justify-center gap-2 text-sm text-muted"
+          class="flex h-full items-center justify-center gap-2 text-sm text-muted"
           role="status"
         >
           <RefreshCw class="animate-spin" :size="16" aria-hidden="true" />
@@ -325,7 +365,7 @@ watch(activeLyricIndex, async (index) => {
 
         <div
           v-else-if="lyricsError"
-          class="grid h-full min-h-48 place-items-center py-8 text-sm text-error"
+          class="grid h-full place-items-center text-sm text-error"
           role="alert"
         >
           <p class="max-w-56">{{ lyricsError }}</p>
@@ -333,14 +373,15 @@ watch(activeLyricIndex, async (index) => {
 
         <div
           v-else-if="!lyrics?.lines.length"
-          class="grid h-full min-h-48 place-items-center py-8 text-sm text-muted"
+          class="grid h-full place-items-center text-sm text-muted"
         >
           {{ t("No lyrics available") }}
         </div>
 
         <div
           v-else
-          class="min-h-full py-20"
+          class="min-h-full"
+          :class="canDragLyrics ? 'py-[calc(50cqh-1.25rem)]' : 'py-4'"
           :style="lyricsTextStyle"
           data-testid="lyric-lines"
         >

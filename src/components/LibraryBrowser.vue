@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAlbumCovers } from "../composables/use-album-covers";
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -139,7 +140,6 @@ const searchFieldOptions: ReadonlyArray<{ id: LibraryTextField; label: string }>
 const VIEW_FETCH_ALIGNMENT = 100;
 const VIEW_FETCH_LIMIT = 200;
 const MAX_CACHED_ITEMS = VIEW_FETCH_LIMIT * 8;
-const MAX_CACHED_ALBUM_COVERS = 96;
 
 const savedPreferences = loadLibraryPreferences();
 const columns = ref(savedPreferences.columns.map((column) => ({ ...column })));
@@ -181,7 +181,7 @@ const resizing = ref<{ id: LibraryColumnId; startX: number; startWidth: number }
 const pendingRatingIds = ref(new Set<number>());
 
 const albumArtSettings = ref<AlbumArtSettings>({ networkEnabled: false });
-const albumCovers = shallowRef(new Map<string, AlbumCoverResult>());
+const { albumCovers, setAlbumCover, deleteAlbumCover } = useAlbumCovers(scheduleVisibleCovers);
 const albumArtTask = ref<AlbumArtTaskStatus | null>(null);
 const metadataTask = ref<MetadataLookupTaskStatus | null>(null);
 const networkPermissionOpen = ref(false);
@@ -1359,26 +1359,6 @@ async function pumpCoverQueue() {
   } finally {
     isPumpingCovers = false;
   }
-}
-
-function setAlbumCover(result: AlbumCoverResult) {
-  const next = new Map(albumCovers.value);
-  next.delete(result.groupId);
-  next.set(result.groupId, result);
-  while (next.size > MAX_CACHED_ALBUM_COVERS) {
-    const oldest = next.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    next.delete(oldest);
-  }
-  albumCovers.value = next;
-}
-
-function deleteAlbumCover(groupId: string) {
-  const next = new Map(albumCovers.value);
-  next.delete(groupId);
-  albumCovers.value = next;
 }
 
 function clearReplaceableCoverResults() {
