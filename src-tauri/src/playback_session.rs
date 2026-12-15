@@ -125,6 +125,8 @@ pub(crate) struct PlaybackSession {
     upcoming: Vec<PlaybackEntry>,
     baseline: Vec<String>,
     history: VecDeque<PlaybackEntry>,
+    #[serde(default)]
+    recent: VecDeque<PlaybackEntry>,
     context: Vec<StoredTrack>,
     context_cursor: Option<usize>,
     position_seconds: f64,
@@ -143,6 +145,7 @@ impl Default for PlaybackSession {
             upcoming: Vec::new(),
             baseline: Vec::new(),
             history: VecDeque::new(),
+            recent: VecDeque::new(),
             context: Vec::new(),
             context_cursor: None,
             position_seconds: 0.0,
@@ -203,6 +206,7 @@ impl PlaybackSession {
             .chain(self.current.iter().map(|entry| &entry.track))
             .chain(self.upcoming.iter().map(|entry| &entry.track))
             .chain(self.history.iter().map(|entry| &entry.track))
+            .chain(self.recent.iter().map(|entry| &entry.track))
             .filter_map(|track| match track {
                 StoredTrack::Local { track_id } => Some(*track_id),
                 StoredTrack::Online { .. } => None,
@@ -210,8 +214,10 @@ impl PlaybackSession {
             .collect();
         let available: HashSet<i64> = local_ids.into_iter().filter(|id| exists(*id)).collect();
         let original_context_len = self.context.len();
-        let original_event_count =
-            usize::from(self.current.is_some()) + self.upcoming.len() + self.history.len();
+        let original_event_count = usize::from(self.current.is_some())
+            + self.upcoming.len()
+            + self.history.len()
+            + self.recent.len();
         let mut context_index_map = vec![None; original_context_len];
         let mut context = Vec::with_capacity(original_context_len);
         for (old_index, track) in std::mem::take(&mut self.context).into_iter().enumerate() {
@@ -222,6 +228,8 @@ impl PlaybackSession {
         }
         self.context = context;
 
+        self.recent
+            .retain(|entry| stored_track_is_available(&entry.track, &available));
         let had_current = self.current.is_some();
         if self
             .current
@@ -258,8 +266,10 @@ impl PlaybackSession {
         self.baseline
             .retain(|id| upcoming_ids.contains(id.as_str()));
 
-        let event_count =
-            usize::from(self.current.is_some()) + self.upcoming.len() + self.history.len();
+        let event_count = usize::from(self.current.is_some())
+            + self.upcoming.len()
+            + self.history.len()
+            + self.recent.len();
         let changed =
             self.context.len() != original_context_len || event_count != original_event_count;
         if changed {
@@ -637,7 +647,24 @@ impl PlaybackSession {
         self.advance_inner(false, rng)
     }
 
+    pub(crate) fn recently_played(
+        &self,
+        mut local_track: impl FnMut(i64) -> Option<LocalTrack>,
+    ) -> Vec<PlaybackQueueItem> {
+        self.recent
+            .iter()
+            .filter_map(|entry| materialize_entry(entry, &mut local_track))
+            .collect()
+    }
+
     pub(crate) fn mark_started(&mut self) {
+        if let Some(entry) = &self.current {
+            let identity = entry.track.identity();
+            self.recent
+                .retain(|recent| recent.track.identity() != identity);
+            self.recent.push_front(entry.clone());
+            self.recent.truncate(HISTORY_LIMIT);
+        }
         self.paused = false;
         self.consecutive_failures = 0;
         self.bump_revision();
@@ -879,6 +906,31 @@ mod tests {
             )
             .expect("context should be valid");
         session
+    }
+
+    #[test]
+    fn recent_tracks_should_survive_queue_replacement_and_only_include_started_tracks() {
+        let mut session = session(PlaybackMode::Sequential);
+        session.mark_started();
+        for id in [5, 2, 6] {
+            session
+                .replace_context(
+                    vec![local(id)],
+                    0,
+                    true,
+                    PlaybackMode::Sequential,
+                    false,
+                    &mut StdRng::seed_from_u64(7),
+                )
+                .unwrap();
+            if id != 6 {
+                session.mark_started();
+            }
+        }
+        let recent: Vec<_> = session.recent.iter().map(|e| e.track.identity()).collect();
+        assert_eq!(recent, ["local:2", "local:5"]);
+        session.prune_unavailable_local_tracks(|id| id != 2);
+        assert_eq!(session.recent.len(), 1);
     }
 
     #[test]

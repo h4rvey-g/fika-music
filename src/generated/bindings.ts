@@ -102,7 +102,7 @@ export type MusicCollectionItemKind = "local" | "online";
 
 export type MusicCollectionMutation = { collection: MusicCollectionSummary, added: number, skipped: number, removed: number, };
 
-export type MusicCollectionSummary = { id: string, name: string, itemCount: number, localCount: number, onlineCount: number, createdAt: number, updatedAt: number, smartRules: SmartCollectionRules | null, };
+export type MusicCollectionSummary = { id: string, name: string, itemCount: number, localCount: number, onlineCount: number, createdAt: number, updatedAt: number, smartRules: SmartCollectionRules | null, coverUrl?: string, };
 
 export type MusicRecommendationKind = "daily" | "roaming" | "radar";
 
@@ -301,6 +301,9 @@ export const TAURI_COMMANDS = {
   addOnlineTracksToMusicCollection: "add_online_tracks_to_music_collection",
   addMusicCollectionItemsToMusicCollection: "add_music_collection_items_to_music_collection",
   removeMusicCollectionItems: "remove_music_collection_items",
+  undoMusicCollectionRemoval: "undo_music_collection_removal",
+  setMusicCollectionCover: "set_music_collection_cover",
+  recentlyPlayed: "recently_played",
   getAlbumArtSettings: "get_album_art_settings",
   setAlbumArtNetworkEnabled: "set_album_art_network_enabled",
   resolveLocalAlbumCover: "resolve_local_album_cover",

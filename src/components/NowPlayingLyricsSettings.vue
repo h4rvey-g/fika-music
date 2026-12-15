@@ -129,7 +129,7 @@ function previewLineStyle(active: boolean) {
           </span>
           <select
             class="select select-sm w-40"
-            :value="preferences.font"
+            id="lyrics-font" :value="preferences.font"
             :aria-label="t('Now playing lyric typeface')"
             @change="update({ font: stringValue($event) as NowPlayingLyricsPreferences['font'] })"
           >
@@ -147,7 +147,7 @@ function previewLineStyle(active: boolean) {
           {{ t("Current line weight") }}
           <select
             class="select select-sm w-40"
-            :value="preferences.activeFontWeight"
+            id="lyrics-weight" :value="preferences.activeFontWeight"
             :aria-label="t('Current lyric weight')"
             @change="update({ activeFontWeight: numberValue($event) as NowPlayingLyricsPreferences['activeFontWeight'] })"
           >
@@ -174,7 +174,7 @@ function previewLineStyle(active: boolean) {
             min="12"
             max="30"
             step="1"
-            :value="preferences.fontSize"
+            id="lyrics-size" :value="preferences.fontSize"
             :aria-label="t('Now playing lyric size')"
             @input="update({ fontSize: numberValue($event) })"
           />
@@ -193,7 +193,7 @@ function previewLineStyle(active: boolean) {
             min="4"
             max="28"
             step="2"
-            :value="preferences.lineGap"
+            id="lyrics-spacing" :value="preferences.lineGap"
             :aria-label="t('Now playing lyric line spacing')"
             @input="update({ lineGap: numberValue($event) })"
           />
@@ -203,7 +203,7 @@ function previewLineStyle(active: boolean) {
       <div class="grid gap-5 px-4 py-4 sm:grid-cols-2">
         <div class="flex items-center justify-between gap-3">
           <span class="text-sm font-medium">{{ t("Alignment") }}</span>
-          <div class="join" :aria-label="t('Now playing lyrics alignment')">
+          <div id="lyrics-align" tabindex="-1" class="join" :aria-label="t('Now playing lyrics alignment')">
             <button
               class="btn btn-square btn-sm join-item"
               :class="{ 'btn-active': preferences.alignment === 'left' }"
@@ -253,7 +253,7 @@ function previewLineStyle(active: boolean) {
             :min="MIN_NOW_PLAYING_LYRICS_INACTIVE_OPACITY"
             max="1"
             step="0.05"
-            :value="preferences.inactiveOpacity"
+            id="lyrics-opacity" :value="preferences.inactiveOpacity"
             :aria-label="t('Other lyric opacity')"
             @input="update({ inactiveOpacity: numberValue($event) })"
           />
@@ -273,6 +273,7 @@ function previewLineStyle(active: boolean) {
           <div class="flex shrink-0 items-center gap-1">
             <input
               class="size-9 cursor-pointer rounded border border-base-300 bg-transparent p-1"
+              :id="`playing-${control.preference}`"
               type="color"
               :value="colorPickerValue(preferences[control.preference], control.fallback)"
               :aria-label="t(control.inputLabel)"

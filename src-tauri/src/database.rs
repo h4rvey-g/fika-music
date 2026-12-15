@@ -3,7 +3,7 @@ use rusqlite_migration::{Migrations, M};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = 16;
+const CURRENT_SCHEMA_VERSION: i64 = 17;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CredentialStoreError {
@@ -396,6 +396,7 @@ fn migrations() -> Migrations<'static> {
                 original BLOB NOT NULL
             );",
         ),
+        M::up("ALTER TABLE music_collections ADD COLUMN cover_url TEXT;"),
     ])
 }
 

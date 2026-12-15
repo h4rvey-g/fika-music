@@ -91,10 +91,10 @@ use playback_commands::{
     fail_playback_session_current, get_playback_session, local_track_cover_data_url,
     local_track_media_source, local_track_playback_details, mark_playback_session_started,
     move_playback_session_item, next_playback_session_item, play_next_in_playback_session,
-    preview_local_album_cover, previous_playback_session_item, remove_playback_session_item,
-    replace_local_playback_session, replace_playback_session, resolve_remote_track_lyrics,
-    save_playback_session_progress, select_playback_session_item, set_local_album_cover,
-    set_playback_session_mode, set_playback_session_paused,
+    preview_local_album_cover, previous_playback_session_item, recently_played,
+    remove_playback_session_item, replace_local_playback_session, replace_playback_session,
+    resolve_remote_track_lyrics, save_playback_session_progress, select_playback_session_item,
+    set_local_album_cover, set_playback_session_mode, set_playback_session_paused,
 };
 pub use playback_session::{
     PlaybackMode, PlaybackQueueItem, PlaybackSessionSnapshot, PlaybackTrackInput,
@@ -136,6 +136,9 @@ macro_rules! with_tauri_commands {
             add_online_tracks_to_music_collection,
             add_music_collection_items_to_music_collection,
             remove_music_collection_items,
+            undo_music_collection_removal,
+            set_music_collection_cover,
+            recently_played,
             get_album_art_settings,
             set_album_art_network_enabled,
             resolve_local_album_cover,
@@ -5129,6 +5132,41 @@ fn add_music_collection_items_to_music_collection(
         &item_ids,
     )
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn undo_music_collection_removal(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> CommandResult<MusicCollectionMutation> {
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::StatePoisoned("db").to_string())?;
+    collections::undo_removal(&mut db, collection_id.trim()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn set_music_collection_cover(
+    state: State<'_, AppState>,
+    collection_id: String,
+    data_url: Option<String>,
+) -> CommandResult<MusicCollectionSummary> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cover = data_url
+            .as_deref()
+            .map(album_art::collection_cover)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let db = db
+            .lock()
+            .map_err(|_| AppError::StatePoisoned("db").to_string())?;
+        collections::set_cover(&db, collection_id.trim(), cover.as_deref())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -163,6 +163,7 @@ const SEARCH_SUMMARY_SIZE = 5;
 
 const props = defineProps<{
   isActive: boolean;
+  downloads?: boolean;
   audioSources: AudioSourceRecord[];
   selectedAudioSourceId: string;
   activeOnlineTrack: OnlineTrack | null;
@@ -180,6 +181,8 @@ const emit = defineEmits<{
     loadMore?: () => Promise<OnlineTrack[]>,
   ];
   queueTracks: [tracks: OnlineTrack[]];
+  openDownloads: [];
+  openSearch: [];
   openAudioSources: [];
   downloadCompleted: [destination: string];
   togglePlayback: [];
@@ -229,7 +232,6 @@ const mainScrollViewport = ref<HTMLElement | null>(null);
 const downloadsTab = ref<HTMLButtonElement | null>(null);
 const submittedQuery = ref("");
 const expandedSection = ref<OnlineSearchSection | null>(null);
-const activeTab = ref<"search" | "downloads">("search");
 const suggestions = ref<string[]>([]);
 const suggestionsOpen = ref(false);
 const suggestionLoading = ref(false);
@@ -397,7 +399,7 @@ const visibleRecommendationProviders = computed(() =>
     : activeRecommendationEntry.value?.providers ?? [],
 );
 const visibleSongListKey = computed(() => {
-  if (activeTab.value !== "search") return null;
+  if (props.downloads) return null;
   if (detail.value) {
     return isArtistTopTracksTab.value
       ? `detail:${detail.value.kind}:${detail.value.entity.key}`
@@ -654,6 +656,10 @@ function newRecommendationPreviewStates(): Record<
 function onQueryInput() {
   globalError.value = null;
   const keyword = query.value.trim();
+  if (!keyword && hasSubmittedSearch.value) {
+    showHome();
+    return;
+  }
   if (keyword.length !== 1) {
     requestSuggestions(keyword, keyword ? 300 : 0);
     return;
@@ -1189,7 +1195,7 @@ async function confirmPlaylistAdd() {
 async function preloadForYou(refreshPlaylists = false) {
   if (
     !props.isActive
-    || activeTab.value !== "search"
+    || props.downloads
     || hasSubmittedSearch.value
     || detail.value
     || activeRecommendation.value
@@ -1303,7 +1309,6 @@ async function openRecommendation(kind: MusicRecommendationKind, force = false) 
   recommendationFailures.value = [];
   recommendationError.value = null;
   recommendationLoading.value = true;
-  activeTab.value = "search";
   globalError.value = null;
   const listEntry = beginVisibleSongListEntry();
   const generation = recommendationGeneration;
@@ -1355,7 +1360,6 @@ async function submitSearch(suggestion?: string) {
   artistDetailHistory.value = null;
   sectionLoadGeneration += 1;
   expandedSection.value = null;
-  activeTab.value = "search";
   globalError.value = null;
   loginRequiredPluginId.value = null;
   detailRetryAvailable.value = false;
@@ -1404,6 +1408,9 @@ function applySearchSection(event: OnlineSearchSectionEvent) {
     : event.result.completedChannels === event.result.failures.length
       ? t("This section could not be loaded.")
       : null;
+  if (expandedSection.value === event.result.section && event.result.hasMore && !state.error) {
+    void loadMore(event.result.section);
+  }
   if (event.result.section === "songs" && pendingListEntryGeneration !== null) {
     void finishVisibleSongListEntry(pendingListEntryGeneration);
   }
@@ -1867,7 +1874,8 @@ function requestTrackPlayback(track: OnlineTrack, queue: OnlineTrack[]) {
 
 async function openSection(section: OnlineSearchSection) {
   const generation = ++sectionLoadGeneration;
-  summaryScrollPosition.value = document.querySelector("main")?.scrollTop ?? 0;
+  if (expandedSection.value) collapseSectionResult(sectionStates.value[expandedSection.value]);
+  else summaryScrollPosition.value = document.querySelector("main")?.scrollTop ?? 0;
   expandedSection.value = section;
   const listEntry = beginVisibleSongListEntry();
   await nextTick();
@@ -2400,15 +2408,12 @@ async function backFromDetail() {
   await backToResults();
 }
 
-function selectTab(tab: "search" | "downloads") {
-  if (activeTab.value === tab) {
-    return;
-  }
+watch(() => props.downloads, () => {
   cancelTrackEntityResolution();
-  activeTab.value = tab;
+  suggestionsOpen.value = false;
   const listEntry = beginVisibleSongListEntry();
   void finishVisibleSongListEntry(listEntry);
-}
+});
 
 function dismissGlobalError() {
   globalError.value = null;
@@ -2418,7 +2423,6 @@ function dismissGlobalError() {
 
 function showHome() {
   cancelTrackEntityResolution();
-  activeTab.value = "search";
   query.value = "";
   submittedQuery.value = "";
   suggestions.value = [];
@@ -2487,29 +2491,25 @@ defineExpose({
 
 <template>
   <div ref="workspaceRoot" class="flex w-full min-w-0 flex-col gap-4">
-    <div class="flex flex-col gap-3 border-b border-base-300 pb-4 sm:flex-row sm:items-center">
+    <div v-if="!downloads" class="flex min-w-0 items-center gap-2">
       <div ref="searchArea" class="relative min-w-0 flex-1">
-        <form class="join flex w-full" role="search" @submit.prevent="submitSearch()">
-          <label class="input input-sm join-item flex min-w-0 flex-1 items-center gap-2">
+        <form class="input input-sm flex w-full min-w-0 items-center gap-2" role="search" @submit.prevent="submitSearch()">
+          <button type="submit" class="btn btn-ghost btn-xs btn-square -ml-1" :aria-label="t('Search')" :disabled="!query.trim()">
             <Search :size="16" aria-hidden="true" />
-            <input
-              ref="searchInput"
-              v-model="query"
-              class="min-w-0 grow"
-              type="search"
-              autocomplete="off"
-              :placeholder="t('Search songs, artists, albums, and playlists')"
-              :aria-label="t('Search Online Music')"
-              :aria-keyshortcuts="shortcutAriaKeys('focusSearch')"
-              @input="onQueryInput"
-              @focus="openSuggestions"
-              @click="openSuggestions"
-            />
-          </label>
-          <button class="btn btn-primary btn-sm join-item" type="submit" :disabled="!query.trim()">
-            <Search :size="16" aria-hidden="true" />
-            {{ t("Search") }}
           </button>
+          <input
+            ref="searchInput"
+            v-model="query"
+            class="min-w-0 grow"
+            type="search"
+            autocomplete="off"
+            :placeholder="t('Search songs, artists, albums, and playlists')"
+            :aria-label="t('Search Online Music')"
+            :aria-keyshortcuts="shortcutAriaKeys('focusSearch')"
+            @input="onQueryInput"
+            @focus="openSuggestions"
+            @click="openSuggestions"
+          />
         </form>
 
         <div
@@ -2526,9 +2526,9 @@ defineExpose({
             :aria-label="query.trim() ? t('Search suggestions') : t('Search history')"
           >
             <li v-for="suggestion in suggestions" :key="suggestion">
-              <button type="button" @mousedown.prevent="submitSearch(suggestion)">
-              <History v-if="!query.trim()" :size="16" aria-hidden="true" />
-              <Search v-else :size="16" aria-hidden="true" />
+              <button type="button" @click="submitSearch(suggestion)">
+                <History v-if="!query.trim()" :size="16" aria-hidden="true" />
+                <Search v-else :size="16" aria-hidden="true" />
                 <span class="truncate">{{ suggestion }}</span>
               </button>
             </li>
@@ -2536,29 +2536,15 @@ defineExpose({
         </div>
       </div>
 
-      <div role="tablist" class="tabs tabs-border shrink-0">
-        <button
-          role="tab"
-          class="tab"
-          :class="activeTab === 'search' ? 'tab-active text-base-content' : 'text-muted'"
-          :aria-selected="activeTab === 'search'"
-          @click="selectTab('search')"
-        >
-          {{ t("Search") }}
-        </button>
-        <button
-          ref="downloadsTab"
-          role="tab"
-          data-online-download-tab
-          class="tab"
-          :class="activeTab === 'downloads' ? 'tab-active text-base-content' : 'text-muted'"
-          :aria-selected="activeTab === 'downloads'"
-          @click="selectTab('downloads')"
-        >
-          {{ t("Downloads") }}
-          <span v-if="downloadTasks.length" class="badge badge-sm ml-1">{{ downloadTasks.length }}</span>
-        </button>
-      </div>
+      <button
+        ref="downloadsTab" data-online-download-tab type="button"
+        class="btn btn-sm btn-ghost shrink-0" :aria-label="t('Downloads')" :title="t('Downloads')"
+        @click="emit('openDownloads')"
+      >
+        <Download :size="16" aria-hidden="true" />
+        <span class="hidden sm:inline">{{ t("Downloads") }}</span>
+        <span v-if="downloadTasks.length" class="badge badge-sm">{{ downloadTasks.length }}</span>
+      </button>
     </div>
 
     <div v-if="globalError" role="alert" class="alert alert-error py-2">
@@ -2591,7 +2577,10 @@ defineExpose({
       {{ trackActionMessage }}
     </div>
 
-    <div v-if="activeTab === 'downloads'" class="min-h-64">
+    <div v-if="downloads" class="min-h-64">
+      <button type="button" class="btn btn-ghost btn-sm mb-3" @click="emit('openSearch')">
+        <ArrowLeft :size="16" /> {{ t("Online Music") }}
+      </button>
       <div class="flex items-center justify-between border-b border-base-300 pb-2">
         <h2 class="text-sm font-semibold">{{ t("Download tasks") }}</h2>
         <span class="text-xs text-muted">{{ t(downloadTasks.length === 1 ? "{count} task" : "{count} tasks", { count: downloadTasks.length }) }}</span>
@@ -3327,11 +3316,19 @@ defineExpose({
 
     <div v-else data-online-results class="flex flex-col gap-5">
 
-      <div v-if="expandedSection" class="flex items-center gap-2 border-b border-base-300 pb-3">
-        <button class="btn btn-square btn-ghost btn-sm" type="button" :aria-label="t('Back to search summary')" :title="t('Back')" @click="closeSection">
-          <ArrowLeft :size="17" aria-hidden="true" />
-        </button>
-        <span class="text-sm font-medium">{{ t("All {section}", { section: t(sections.find((section) => section.id === expandedSection)?.label || '') }) }}</span>
+      <div class="tabs tabs-border flex-nowrap overflow-x-auto" role="group" :aria-label="t('Search results')">
+        <button class="tab shrink-0" @click="showHome">{{ t("For you") }}</button>
+        <button
+          class="tab shrink-0" :class="{ 'tab-active': !expandedSection }"
+          :aria-pressed="!expandedSection" :aria-label="t('Back to search summary')"
+          @click="expandedSection && closeSection()"
+        >{{ t("All") }}</button>
+        <button
+          v-for="section in sections" :key="section.id" class="tab shrink-0"
+          :class="{ 'tab-active': expandedSection === section.id }"
+          :aria-pressed="expandedSection === section.id"
+          @click="expandedSection !== section.id && openSection(section.id)"
+        >{{ t(section.label) }}</button>
       </div>
 
       <section v-for="section in visibleSections" :key="section.id" class="min-w-0">

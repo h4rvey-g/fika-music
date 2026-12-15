@@ -104,6 +104,7 @@ const emit = defineEmits<{
   addToCollection: [source: CollectionItemSelection];
   createCollection: [source: CollectionItemSelection];
   changed: [collection: MusicCollectionSummary];
+  removed: [message: string, collectionId: string];
   error: [message: string];
 }>();
 
@@ -559,9 +560,9 @@ async function removeSelection() {
     };
     clearSelection();
     emit("changed", mutation.collection);
-    showQueueStatus(t(mutation.removed === 1 ? "{count} track removed" : "{count} tracks removed", {
+    if (mutation.removed) emit("removed", t(mutation.removed === 1 ? "{count} track removed" : "{count} tracks removed", {
       count: formatNumber(mutation.removed),
-    }));
+    }), mutation.collection.id);
   } catch (error) {
     emit("error", normalizeError(error));
   } finally {

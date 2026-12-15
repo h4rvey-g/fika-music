@@ -332,6 +332,20 @@ describe("Online Music workspace", () => {
     wrapper.unmount();
   });
 
+  it("switches search categories and returns to recommendations when cleared", async () => {
+    const wrapper = mountOnlineMusic();
+    await flushPromises();
+    await search(wrapper, "Song", "songs", [track(1)]);
+    const categories = wrapper.get('[aria-label="Search results"]');
+    await categories.findAll("button").find((button) => button.text() === "Artists")!.trigger("click");
+    expect(wrapper.findAll("[data-online-results] h2").map((heading) => heading.text())).toEqual(["Artists"]);
+    await categories.findAll("button").find((button) => button.text() === "Songs")!.trigger("click");
+    expect(wrapper.text()).toContain("Song 1");
+    await wrapper.get('input[aria-label="Search Online Music"]').setValue("");
+    expect(wrapper.find("[data-online-home]").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("shows recent search history when the empty search input is clicked", async () => {
     const wrapper = mountOnlineMusic();
     await flushPromises();
@@ -1467,13 +1481,13 @@ describe("Online Music workspace", () => {
     await moreButton?.trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain(`All ${label}`);
+    expect(wrapper.get('[aria-label="Search results"] .tab-active').text()).toBe(label);
     expect(wrapper.text()).toContain(sixthItemLabel);
 
     await wrapper.get('button[aria-label="Back to search summary"]').trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).not.toContain(`All ${label}`);
+    expect(wrapper.get('[aria-label="Search results"] .tab-active').text()).toBe("All");
     expect(wrapper.text()).not.toContain(sixthItemLabel);
     expect(wrapper.findAll("button").some((button) => button.text().includes(`More ${label}`)))
       .toBe(true);
@@ -1566,7 +1580,7 @@ describe("Online Music workspace", () => {
     expect(
       tauriMocks.invoke.mock.calls.some(([command]) => command === "create_online_download_task"),
     ).toBe(false);
-    expect(wrapper.findAll('[role="tab"]')[0].classes()).toContain("tab-active");
+    expect(wrapper.find('form[role="search"]').exists()).toBe(true);
     wrapper.unmount();
   });
 
@@ -1646,8 +1660,8 @@ describe("Online Music workspace", () => {
     await wrapper.get('button[aria-label="Download Song 1"]').trigger("click");
     await flushPromises();
 
-    expect(wrapper.findAll('[role="tab"]')[0].classes()).toContain("tab-active");
-    expect(wrapper.findAll('[role="tab"]')[1].classes()).not.toContain("tab-active");
+    expect(wrapper.find('form[role="search"]').exists()).toBe(true);
+    expect(wrapper.find("[data-online-download-tab]").exists()).toBe(true);
     const flightImage = document.body.querySelector<HTMLImageElement>(
       '[data-online-download-flight="song-1"] img',
     );
@@ -1856,8 +1870,8 @@ describe("Online Music workspace", () => {
     expect(tauriMocks.invoke).toHaveBeenCalledWith("start_online_download_task", {
       taskId: "selection-task",
     });
-    expect(wrapper.findAll('[role="tab"]')[0].classes()).toContain("tab-active");
-    expect(wrapper.findAll('[role="tab"]')[1].classes()).not.toContain("tab-active");
+    expect(wrapper.find('form[role="search"]').exists()).toBe(true);
+    expect(wrapper.find("[data-online-download-tab]").exists()).toBe(true);
     wrapper.unmount();
   });
 
@@ -1905,7 +1919,7 @@ describe("Online Music workspace", () => {
     });
     const wrapper = mountOnlineMusic();
     await flushPromises();
-    await wrapper.findAll('[role="tab"]')[1].trigger("click");
+    await wrapper.setProps({ downloads: true });
 
     eventListeners.get("online-music:download-progress")?.({
       payload: {
@@ -1970,7 +1984,7 @@ describe("Online Music workspace", () => {
     });
     const wrapper = mountOnlineMusic();
     await flushPromises();
-    await wrapper.findAll('[role="tab"]')[1].trigger("click");
+    await wrapper.setProps({ downloads: true });
 
     expect(wrapper.find('button[aria-label="Resume download task"]').exists()).toBe(false);
     expect(wrapper.find('button[aria-label="Retry Song 1"]').exists()).toBe(true);

@@ -106,6 +106,9 @@ pub struct MusicCollectionSummary {
     pub created_at: i64,
     pub updated_at: i64,
     pub smart_rules: Option<SmartCollectionRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, ts_rs::TS)]
@@ -167,6 +170,7 @@ struct StoredCollectionSummary {
     created_at: i64,
     updated_at: i64,
     smart_rules_json: Option<String>,
+    cover_url: Option<String>,
 }
 
 #[derive(Debug)]
@@ -179,6 +183,7 @@ struct ResolvedCollection {
     created_at: i64,
     updated_at: i64,
     smart_rules: Option<SmartCollectionRules>,
+    cover_url: Option<String>,
 }
 
 #[derive(Debug)]
@@ -210,7 +215,8 @@ const COLLECTION_SUMMARY_SQL: &str = "
         COALESCE(SUM(CASE WHEN item.item_kind = 'online' THEN 1 ELSE 0 END), 0) AS online_count,
         collection.created_at,
         collection.updated_at,
-        collection.smart_rules_json
+        collection.smart_rules_json,
+        collection.cover_url
     FROM music_collections collection
     LEFT JOIN music_collection_items item ON item.collection_id = collection.id
 ";
@@ -314,6 +320,21 @@ pub fn rename_collection(
     let collection = collection_summary(&transaction, collection_id)?;
     transaction.commit()?;
     Ok(collection)
+}
+
+pub fn set_cover(
+    connection: &Connection,
+    collection_id: &str,
+    cover_url: Option<&str>,
+) -> Result<MusicCollectionSummary, CollectionError> {
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE music_collections SET cover_url = ?2, updated_at = ?3 WHERE id = ?1",
+        params![collection_id, cover_url, now_timestamp()],
+    )?;
+    let summary = collection_summary(&transaction, collection_id)?;
+    transaction.commit()?;
+    Ok(summary)
 }
 
 pub fn delete_collection(
@@ -577,14 +598,42 @@ pub fn remove_items(
 ) -> Result<MusicCollectionMutation, CollectionError> {
     let transaction = connection.transaction()?;
     ensure_manual_collection(&transaction, collection_id)?;
+    // Keep the last removal on this connection, including legacy online snapshots and positions.
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS removed_items AS SELECT * FROM music_collection_items WHERE 0;
+         DELETE FROM removed_items;"
+    )?;
     let mut removed = 0_i64;
     for item_id in item_ids {
+        transaction.execute(
+            "INSERT INTO removed_items SELECT * FROM music_collection_items WHERE collection_id = ?1 AND id = ?2",
+            params![collection_id, item_id],
+        )?;
         removed += transaction.execute(
             "DELETE FROM music_collection_items WHERE collection_id = ?1 AND id = ?2",
             params![collection_id, item_id],
         )? as i64;
     }
     finish_mutation(transaction, collection_id, 0, 0, removed)
+}
+
+pub fn undo_removal(
+    connection: &mut Connection,
+    collection_id: &str,
+) -> Result<MusicCollectionMutation, CollectionError> {
+    let transaction = connection.transaction()?;
+    ensure_manual_collection(&transaction, collection_id)?;
+    let added = transaction.execute(
+        "INSERT INTO music_collection_items SELECT * FROM removed_items WHERE collection_id = ?1",
+        [collection_id],
+    )?;
+    if added == 0 {
+        return Err(CollectionError::InvalidItem(
+            "No matching removal to undo".to_owned(),
+        ));
+    }
+    transaction.execute("DELETE FROM removed_items", [])?;
+    finish_mutation(transaction, collection_id, added as i64, 0, 0)
 }
 
 fn finish_mutation(
@@ -651,6 +700,7 @@ fn stored_collection_summary_from_row(
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         smart_rules_json: row.get(7)?,
+        cover_url: row.get(8)?,
     })
 }
 
@@ -669,6 +719,7 @@ impl ResolvedCollection {
             online_count: stored.online_count,
             created_at: stored.created_at,
             updated_at: stored.updated_at,
+            cover_url: stored.cover_url,
             smart_rules,
         })
     }
@@ -718,6 +769,7 @@ impl ResolvedCollection {
             created_at: self.created_at,
             updated_at: self.updated_at,
             smart_rules: self.smart_rules,
+            cover_url: self.cover_url,
         }
     }
 }
@@ -1155,6 +1207,43 @@ mod tests {
         delete_collection(&connection, &collection.id).expect("collection should delete");
 
         assert_eq!((mutation.removed, mutation.collection.item_count), (1, 0));
+    }
+
+    #[test]
+    fn collection_cover_should_survive_rename_and_allow_reset() {
+        let mut db = test_connection();
+        let id = create_collection(&mut db, "Morning", None).unwrap().id;
+        set_cover(&db, &id, Some("thumbnail")).unwrap();
+        rename_collection(&mut db, &id, "Evening").unwrap();
+        assert_eq!(
+            list_collections(&db).unwrap()[0].cover_url.as_deref(),
+            Some("thumbnail")
+        );
+        assert!(set_cover(&db, &id, None).unwrap().cover_url.is_none());
+    }
+
+    #[test]
+    fn undo_removal_restores_exact_ids_and_positions_once() {
+        let mut db = test_connection();
+        let collection = create_collection(&mut db, "Undo", None).unwrap();
+        let id = &collection.id;
+        insert_legacy_online_track(&db, id);
+        let track = insert_local_track(&db);
+        add_local_tracks(&mut db, id, &[track]).unwrap();
+        let before = collection_detail(&db, id).unwrap();
+        let ids = before
+            .items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        remove_items(&mut db, id, &ids).unwrap();
+        undo_removal(&mut db, id).unwrap();
+        let after = collection_detail(&db, id).unwrap();
+        assert_eq!(
+            serde_json::to_value(before.items).unwrap(),
+            serde_json::to_value(after.items).unwrap()
+        );
+        assert!(undo_removal(&mut db, id).is_err());
     }
 
     #[test]

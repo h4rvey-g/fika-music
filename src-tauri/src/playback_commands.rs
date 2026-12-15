@@ -204,6 +204,19 @@ fn update_playback_session(
 }
 
 #[tauri::command]
+pub(crate) fn recently_played(state: State<'_, AppState>) -> CommandResult<Vec<PlaybackQueueItem>> {
+    let session = state
+        .playback_session
+        .lock()
+        .map_err(|_| AppError::StatePoisoned("playback_session").to_string())?;
+    let library = state
+        .library
+        .lock()
+        .map_err(|_| AppError::StatePoisoned("library").to_string())?;
+    Ok(session.recently_played(|id| library.track(id).cloned()))
+}
+
+#[tauri::command]
 pub(crate) fn get_playback_session(
     state: State<'_, AppState>,
     offset: usize,

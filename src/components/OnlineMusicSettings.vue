@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import {
   ArrowDown,
   ArrowUp,
@@ -23,7 +23,7 @@ import {
 } from "../lib/online-music-api";
 
 const props = defineProps<{ audioSources: AudioSourceRecord[] }>();
-const emit = defineEmits<{ settingsChanged: [settings: OnlineMusicSettings] }>();
+const emit = defineEmits<{ ready: []; settingsChanged: [settings: OnlineMusicSettings] }>();
 
 const settings = ref<OnlineMusicSettings | null>(null);
 const channels = ref<OnlineChannel[]>([]);
@@ -90,6 +90,8 @@ onMounted(async () => {
     settings.value = loadedSettings;
     channels.value = Array.isArray(loadedChannels) ? loadedChannels : [];
     templateDraft.value = settings.value.filenameTemplate;
+    await nextTick();
+    emit("ready");
   } catch (reason) {
     error.value = normalizeError(reason);
   }
@@ -236,7 +238,8 @@ function previewTemplate(template: string, values: Record<string, string>) {
 </script>
 
 <template>
-  <div v-if="!settings" class="space-y-3">
+  <div v-if="!settings && error" role="alert" class="alert alert-error">{{ error }}</div>
+  <div v-else-if="!settings" class="space-y-3">
     <div v-for="index in 3" :key="index" class="skeleton h-28 w-full"></div>
   </div>
   <div v-else class="flex flex-col gap-4">
@@ -249,7 +252,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
       </div>
       <div class="divide-y divide-base-300">
         <div class="px-4 py-4">
-          <div class="mb-3 text-sm font-medium">{{ t("Search channels and priority") }}</div>
+          <div id="channel-priority" tabindex="-1" class="mb-3 text-sm font-medium">{{ t("Search channels and priority") }}</div>
           <ul class="divide-y divide-base-300">
             <li
               v-for="(channel, index) in orderedChannels"
@@ -286,7 +289,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
             <div class="min-w-0">
               <div class="text-sm font-medium">{{ t("Audio Source selection") }}</div>
             </div>
-            <div class="join shrink-0" role="radiogroup" :aria-label="t('Audio Source selection mode')">
+            <div id="source-selection" tabindex="-1" class="join shrink-0" role="radiogroup" :aria-label="t('Audio Source selection mode')">
               <input
                 class="btn btn-sm join-item"
                 type="radio"
@@ -339,7 +342,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
           <label class="form-control">
             <span class="label-text text-sm">{{ t("Playback quality") }}</span>
             <select
-              data-testid="online-playback-quality"
+              id="playback-quality" data-testid="online-playback-quality"
               class="select select-sm mt-1"
               :value="settings.playbackQuality"
               @change="persist({ playbackQuality: ($event.currentTarget as HTMLSelectElement).value as OnlineMusicSettings['playbackQuality'] }, 'playback-quality')"
@@ -350,7 +353,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
           <label class="form-control">
             <span class="label-text text-sm">{{ t("Playback cache limit (MB)") }}</span>
             <input
-              data-testid="online-playback-cache-limit"
+              id="playback-cache" data-testid="online-playback-cache-limit"
               class="input input-sm mt-1"
               type="number"
               inputmode="numeric"
@@ -362,11 +365,11 @@ function previewTemplate(template: string, values: Record<string, string>) {
           </label>
           <label class="form-control">
             <span class="label-text text-sm">{{ t("Per-source budget") }}</span>
-            <input class="input input-sm mt-1" type="number" min="3" max="30" :value="settings.layerTimeoutSeconds" @change="persist({ layerTimeoutSeconds: Number(($event.currentTarget as HTMLInputElement).value) }, 'layer-timeout')" />
+            <input class="input input-sm mt-1" type="number" min="3" max="30" id="source-timeout" :value="settings.layerTimeoutSeconds" @change="persist({ layerTimeoutSeconds: Number(($event.currentTarget as HTMLInputElement).value) }, 'layer-timeout')" />
           </label>
           <label class="form-control">
             <span class="label-text text-sm">{{ t("Playback timeout") }}</span>
-            <input class="input input-sm mt-1" type="number" min="5" max="60" :value="settings.playbackTimeoutSeconds" @change="persist({ playbackTimeoutSeconds: Number(($event.currentTarget as HTMLInputElement).value) }, 'playback-timeout')" />
+            <input class="input input-sm mt-1" type="number" min="5" max="60" id="playback-timeout" :value="settings.playbackTimeoutSeconds" @change="persist({ playbackTimeoutSeconds: Number(($event.currentTarget as HTMLInputElement).value) }, 'playback-timeout')" />
           </label>
         </div>
 
@@ -377,7 +380,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
           </label>
           <div class="flex items-center gap-2">
           <button class="btn btn-sm" type="button" :disabled="saving === 'clear-history'" @click="clearHistory"><Trash2 :size="16" aria-hidden="true" />{{ t("Clear") }}</button>
-          <input class="toggle toggle-md" type="checkbox" :checked="settings.searchHistoryEnabled" :aria-label="t('Store recent searches')" @change="toggleHistory(($event.currentTarget as HTMLInputElement).checked)" />
+          <input class="toggle toggle-md" type="checkbox" id="search-history" :checked="settings.searchHistoryEnabled" :aria-label="t('Store recent searches')" @change="toggleHistory(($event.currentTarget as HTMLInputElement).checked)" />
           </div>
         </div>
       </div>
@@ -391,7 +394,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
       <div class="divide-y divide-base-300">
         <div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0"><div class="text-sm font-medium">{{ t("Download directory") }}</div><div class="truncate text-xs text-muted" :title="settings.downloadDirectory || undefined">{{ settings.downloadDirectory || t('Not configured') }}</div></div>
-        <button class="btn btn-sm shrink-0" type="button" :disabled="saving === 'directory'" @click="chooseDirectory"><FolderOpen :size="16" aria-hidden="true" />{{ t("Choose") }}</button>
+        <button class="btn btn-sm shrink-0" type="button" :disabled="saving === 'directory'" id="download-directory" @click="chooseDirectory"><FolderOpen :size="16" aria-hidden="true" />{{ t("Choose") }}</button>
         </div>
         <div class="px-4 py-4">
           <label for="filename-template" class="text-sm font-medium">{{ t("Filename template") }}</label>
@@ -407,7 +410,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
             <span class="block text-xs text-muted">{{ t("Automatically favorite each online song after its download starts") }}</span>
           </span>
           <input
-            data-testid="auto-favorite-on-download"
+            id="favorite-downloads" data-testid="auto-favorite-on-download"
             class="toggle toggle-md shrink-0"
             type="checkbox"
             :checked="settings.autoFavoriteOnDownload"
@@ -420,7 +423,7 @@ function previewTemplate(template: string, values: Record<string, string>) {
           <label class="form-control">
             <span class="label-text text-sm">{{ t("Download quality") }}</span>
             <select
-              data-testid="online-download-quality"
+              id="download-quality" data-testid="online-download-quality"
               class="select select-sm mt-1"
               :value="settings.downloadQuality"
               @change="persist({ downloadQuality: ($event.currentTarget as HTMLSelectElement).value as OnlineMusicSettings['downloadQuality'] }, 'download-quality')"
@@ -428,8 +431,8 @@ function previewTemplate(template: string, values: Record<string, string>) {
               <option v-for="quality in qualityOptions" :key="quality.value" :value="quality.value">{{ quality.label }}</option>
             </select>
           </label>
-          <label class="form-control"><span class="label-text text-sm">{{ t("Concurrent songs") }}</span><input class="input input-sm mt-1" type="number" min="1" max="4" :value="settings.downloadConcurrency" @change="persist({ downloadConcurrency: Number(($event.currentTarget as HTMLInputElement).value) }, 'download-concurrency')" /></label>
-        <label class="flex items-center justify-between gap-3 self-end py-2"><span class="text-sm">{{ t("Batch completion notifications") }}</span><input class="toggle toggle-md" type="checkbox" :checked="settings.batchNotifications" @change="persist({ batchNotifications: ($event.currentTarget as HTMLInputElement).checked }, 'notifications')" /></label>
+          <label class="form-control"><span class="label-text text-sm">{{ t("Concurrent songs") }}</span><input class="input input-sm mt-1" type="number" min="1" max="4" id="concurrent-songs" :value="settings.downloadConcurrency" @change="persist({ downloadConcurrency: Number(($event.currentTarget as HTMLInputElement).value) }, 'download-concurrency')" /></label>
+        <label class="flex items-center justify-between gap-3 self-end py-2"><span class="text-sm">{{ t("Batch completion notifications") }}</span><input class="toggle toggle-md" type="checkbox" id="batch-notifications" :checked="settings.batchNotifications" @change="persist({ batchNotifications: ($event.currentTarget as HTMLInputElement).checked }, 'notifications')" /></label>
         </div>
       </div>
     </section>

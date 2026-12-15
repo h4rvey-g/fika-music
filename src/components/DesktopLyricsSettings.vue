@@ -156,7 +156,7 @@ function colorPickerValue(color: string, fallback: string) {
           <input
             class="toggle toggle-md"
             type="checkbox"
-            :checked="preferences.enabled"
+            id="desktop-overlay" :checked="preferences.enabled"
             :aria-label="t('Show desktop lyrics')"
             @change="update({ enabled: checkboxValue($event) })"
           />
@@ -170,7 +170,7 @@ function colorPickerValue(color: string, fallback: string) {
           <input
             class="toggle toggle-md"
             type="checkbox"
-            :checked="preferences.menuBarEnabled"
+            id="menu-lyrics" :checked="preferences.menuBarEnabled"
             :aria-label="t('Show lyrics in macOS menu bar')"
             @change="update({ menuBarEnabled: checkboxValue($event) })"
           />
@@ -184,7 +184,7 @@ function colorPickerValue(color: string, fallback: string) {
           <input
             class="toggle toggle-md"
             type="checkbox"
-            :checked="preferences.alwaysOnTop"
+            id="lyrics-top" :checked="preferences.alwaysOnTop"
             @change="update({ alwaysOnTop: checkboxValue($event) })"
           />
         </label>
@@ -197,7 +197,7 @@ function colorPickerValue(color: string, fallback: string) {
           <input
             class="toggle toggle-md"
             type="checkbox"
-            :checked="preferences.locked"
+            id="lyrics-lock" :checked="preferences.locked"
             @change="update({ locked: checkboxValue($event) })"
           />
         </label>
@@ -210,7 +210,7 @@ function colorPickerValue(color: string, fallback: string) {
           <input
             class="toggle toggle-md"
             type="checkbox"
-            :checked="preferences.showNextLine"
+            id="lyrics-next" :checked="preferences.showNextLine"
             @change="update({ showNextLine: checkboxValue($event) })"
           />
         </label>
@@ -234,6 +234,7 @@ function colorPickerValue(color: string, fallback: string) {
           <div class="flex shrink-0 items-center gap-1">
             <input
               class="size-9 cursor-pointer rounded border border-base-300 bg-transparent p-1"
+              :id="`desktop-${control.preference}`"
               type="color"
               :value="colorPickerValue(preferences[control.preference], control.fallback)"
               :aria-label="t(control.inputLabel)"
@@ -283,7 +284,7 @@ function colorPickerValue(color: string, fallback: string) {
           </span>
           <select
             class="select select-sm w-40"
-            :value="preferences.font"
+            id="desktop-font" :value="preferences.font"
             @change="update({ font: stringValue($event) as DesktopLyricsPreferences['font'] })"
           >
             <option v-for="font in DESKTOP_LYRICS_FONT_OPTIONS" :key="font.value" :value="font.value">
@@ -296,7 +297,7 @@ function colorPickerValue(color: string, fallback: string) {
           {{ t("Weight") }}
           <select
             class="select select-sm w-40"
-            :value="preferences.fontWeight"
+            id="desktop-weight" :value="preferences.fontWeight"
             @change="update({ fontWeight: Number(stringValue($event)) })"
           >
             <option :value="400">{{ t("Regular") }}</option>
@@ -320,7 +321,7 @@ function colorPickerValue(color: string, fallback: string) {
             min="18"
             max="72"
             step="1"
-            :value="preferences.fontSize"
+            id="desktop-size" :value="preferences.fontSize"
             @input="update({ fontSize: numberValue($event) })"
           />
         </label>
@@ -338,7 +339,7 @@ function colorPickerValue(color: string, fallback: string) {
             min="0"
             max="1"
             step="0.01"
-            :value="preferences.backgroundOpacity"
+            id="lyrics-background" :value="preferences.backgroundOpacity"
             @input="update({ backgroundOpacity: numberValue($event) })"
           />
         </label>
@@ -347,7 +348,7 @@ function colorPickerValue(color: string, fallback: string) {
       <div class="flex flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex items-center gap-3">
           <span class="text-sm font-medium">{{ t("Alignment") }}</span>
-          <div class="join" :aria-label="t('Desktop lyrics alignment')">
+          <div id="desktop-align" tabindex="-1" class="join" :aria-label="t('Desktop lyrics alignment')">
             <div class="tooltip" :data-tip="t('Left')">
               <button
                 class="btn btn-square btn-sm join-item"
@@ -391,7 +392,7 @@ function colorPickerValue(color: string, fallback: string) {
           <span class="text-sm font-medium">{{ t("Text effect") }}</span>
           <select
             class="select select-sm w-40"
-            :value="preferences.effect"
+            id="lyrics-effect" :value="preferences.effect"
             @change="update({ effect: stringValue($event) as DesktopLyricsPreferences['effect'] })"
           >
             <option value="shadow">{{ t("Shadow") }}</option>

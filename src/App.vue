@@ -18,6 +18,9 @@ import {
   FolderPlus,
   Gauge,
   Headphones,
+  History,
+  ImagePlus,
+  Search,
   Heart,
   Keyboard,
   Library,
@@ -62,6 +65,7 @@ import CoverDialog from "./components/CoverDialog.vue";
 import PlaybackTimeline from "./components/PlaybackTimeline.vue";
 import NowPlayingPanel from "./components/NowPlayingPanel.vue";
 import PlaybackQueue from "./components/PlaybackQueue.vue";
+import PlaybackQueueArtwork from "./components/PlaybackQueueArtwork.vue";
 import NowPlayingLyricsSettings from "./components/NowPlayingLyricsSettings.vue";
 import DesktopLyricsSettings from "./components/DesktopLyricsSettings.vue";
 import AppUpdateSettings from "./components/AppUpdateSettings.vue";
@@ -81,6 +85,7 @@ import {
   type AudioSourceRecord,
 } from "./lib/audio-source-api";
 import { listPlugins, type PluginRecord } from "./lib/plugin-api";
+import { ZH_CN_MESSAGES } from "./i18n/zh-CN";
 import { PlayCountTracker } from "./lib/play-count-tracker";
 import { normalizeError } from "./lib/errors";
 import { ExpiringCache } from "./lib/expiring-cache";
@@ -108,6 +113,8 @@ import {
 } from "./lib/online-music-api";
 import {
   playbackTrackInputFromCollectionItem,
+  playbackQueueItemTitle,
+  playbackQueueItemSubtitle,
   type PlaybackQueueItem,
 } from "./lib/playback-queue";
 import {
@@ -286,6 +293,11 @@ const mainSections = [
     label: "Online Music",
     icon: Radio,
   },
+  { id: "recent", label: "Recently played", icon: History },
+] as const;
+
+const downloadsSection = { id: "downloads", label: "Downloads" } as const;
+const managementSections = [
   {
     id: "sources",
     label: "Audio Sources",
@@ -314,6 +326,85 @@ const settingsTabs = [
   { id: "updates", label: "Software update", icon: RefreshCw },
 ] as const;
 const SETTINGS_PANEL_ID = "settings-panel";
+const settingsIndex: Record<SettingsTab, Record<string, string>> = {
+  appearance: { "theme-preference": "Theme", "language-preference": "Language" },
+  playback: { "default-volume": "Volume" },
+  shortcuts: {
+    "system-shortcuts": "System shortcuts",
+    ...Object.fromEntries(APP_SHORTCUTS.map(({ id, label }) => [`shortcut-${id}`, label])),
+  },
+  library: { "music-folder": "Music folder" },
+  online: {
+    "channel-priority": "Search channels and priority",
+    "source-selection": "Audio Source selection",
+    "playback-quality": "Playback quality",
+    "playback-cache": "Playback cache limit (MB)",
+    "source-timeout": "Per-source budget",
+    "playback-timeout": "Playback timeout",
+    "search-history": "Recent search history",
+    "download-directory": "Download directory",
+    "filename-template": "Filename template",
+    "favorite-downloads": "Add downloads to My Favorite Music",
+    "download-quality": "Download quality",
+    "concurrent-songs": "Concurrent songs",
+    "batch-notifications": "Batch completion notifications",
+  },
+  lyrics: {
+    [NOW_PLAYING_LYRICS_SETTINGS_ID]: "Now playing lyrics",
+    "lyrics-font": "Typeface",
+    "lyrics-weight": "Current line weight",
+    "lyrics-size": "Size",
+    "lyrics-spacing": "Line spacing",
+    "lyrics-align": "Alignment",
+    "lyrics-opacity": "Other line opacity",
+    "playing-activeColor": "Current lyric color",
+    "playing-inactiveColor": "Other lyrics color",
+    "desktop-overlay": "Desktop overlay",
+    "desktop-font": "Desktop lyrics typeface",
+    "desktop-weight": "Desktop lyrics weight",
+    "desktop-size": "Desktop lyrics size",
+    "desktop-align": "Desktop lyrics alignment",
+    "desktop-activeColor": "Desktop lyrics current line color",
+    "desktop-inactiveColor": "Next lyric color",
+    "desktop-backgroundColor": "Desktop lyrics background color",
+    "menu-lyrics": "Menu bar lyrics",
+    "lyrics-top": "Always on top",
+    "lyrics-lock": "Lock window",
+    "lyrics-next": "Next line",
+    "lyrics-background": "Background opacity",
+    "lyrics-effect": "Text effect",
+  },
+  updates: { "update-settings": "Check for updates" },
+};
+const settingsQuery = ref("");
+const settingsPanel = ref<HTMLElement>();
+const settingsResults = computed(() => {
+  const keyword = settingsQuery.value.trim().toLowerCase();
+  if (!keyword) return [];
+  return settingsTabs.flatMap((tab) => Object.entries(settingsIndex[tab.id])
+    .filter(([, label]) => {
+      const text = [label, tab.label, ZH_CN_MESSAGES[label], ZH_CN_MESSAGES[tab.label]].join(" ").toLowerCase();
+      return keyword.split(/\s+/).every((term) => text.includes(term));
+    })
+    .map(([target, label]) => ({ tab, label, target })));
+});
+let pendingSetting = "";
+
+function focusSetting() {
+  if (!pendingSetting) return;
+  const target = settingsPanel.value?.querySelector<HTMLElement>(`[id="${pendingSetting}"]`);
+  if (!target) return;
+  pendingSetting = "";
+  target.focus({ preventScroll: true });
+  target.scrollIntoView?.({ block: "center" });
+}
+
+function openSetting(result: typeof settingsResults.value[number]) {
+  selectSettingsTab(result.tab.id);
+  pendingSetting = result.target;
+  void nextTick(focusSetting);
+}
+
 const shortcutGroups = SHORTCUT_CATEGORIES.map((category) => ({
   category,
   shortcuts: APP_SHORTCUTS.filter((shortcut) => shortcut.category === category),
@@ -326,7 +417,7 @@ const STREAM_QUALITY_OPTIONS: ReadonlyArray<{ value: SourceQuality; label: strin
   { value: "flac24bit", label: "FLAC 24-bit" },
 ];
 
-const sections = [...mainSections, settingsSection];
+const sections = [...mainSections, downloadsSection, ...managementSections, settingsSection];
 type AppSection = (typeof sections)[number]["id"];
 type ActiveSection = AppSection | "plugin" | "collection";
 type SettingsTab = (typeof settingsTabs)[number]["id"];
@@ -382,6 +473,50 @@ const pluginRecords = ref<PluginRecord[]>([]);
 const audioSourceRecords = ref<AudioSourceRecord[]>([]);
 const musicCollections = ref<MusicCollectionSummary[]>([]);
 const collectionsExpanded = ref(true);
+const draggedCollection = ref<string | null>(null);
+const draggedCollectionIndex = computed(() => musicCollections.value.findIndex((item) => item.id === draggedCollection.value));
+const collectionCover = ref<MusicCollectionSummary | null>(null);
+const undoCollectionId = ref<string | null>(null);
+const recentItems = ref<PlaybackQueueItem[]>([]);
+const recentPlaybackId = ref<string>();
+const collectionOrderKey = "fika.collection-order";
+
+function orderedCollections(collections: MusicCollectionSummary[]) {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(collectionOrderKey) ?? "[]");
+    if (!Array.isArray(ids)) return collections;
+    const order = new Map(ids.map((id, index) => [id, index]));
+    return [...collections].sort((a, b) => (order.get(a.id) ?? ids.length) - (order.get(b.id) ?? ids.length));
+  } catch {
+    return collections;
+  }
+}
+
+function moveCollection(id: string, targetIndex: number) {
+  const list = [...musicCollections.value];
+  const index = list.findIndex((item) => item.id === id);
+  if (index < 0 || index === targetIndex || !list[targetIndex]) return;
+  const [moved] = list.splice(index, 1);
+  list.splice(targetIndex, 0, moved);
+  musicCollections.value = list;
+  try {
+    localStorage.setItem(collectionOrderKey, JSON.stringify(list.map((item) => item.id)));
+  } catch {
+    showCollectionNotice(t("Could not save collection order"));
+  }
+}
+
+function startCollectionDrag(event: DragEvent, id: string) {
+  if (!event.dataTransfer) return;
+  draggedCollection.value = id;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("application/x-fika-collection", id);
+}
+
+function endCollectionDrag() {
+  draggedCollection.value = null;
+  collectionDropTargetId.value = null;
+}
 const collectionRefreshKey = ref(0);
 const collectionDropTargetId = ref<string | null>(null);
 const localMusicContextMenu = ref<PositionedMenu | null>(null);
@@ -997,6 +1132,8 @@ function settingsTabId(tab: SettingsTab) {
 }
 
 function selectSettingsTab(tab: SettingsTab) {
+  settingsQuery.value = "";
+  pendingSetting = "";
   activeSettingsTab.value = tab;
 }
 
@@ -1045,6 +1182,31 @@ function selectPlugin(pluginId: string) {
   navigateTo({ section: "plugin", pluginId, collectionId: null });
 }
 
+watch([activeSection, recentPlaybackId, collectionRefreshKey], async ([section], _, onCleanup) => {
+  if (section !== "recent") {
+    recentItems.value = [];
+    return;
+  }
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  try {
+    const result = await invoke<PlaybackQueueItem[]>(TAURI_COMMANDS.recentlyPlayed);
+    if (!cancelled) recentItems.value = result ?? [];
+  } catch (error) {
+    if (!cancelled) appError.value = normalizeError(error);
+  }
+});
+
+async function playRecent(index: number) {
+  const inputs = recentItems.value.map((item) => item.kind === "local"
+    ? localPlaybackInput(item.track)
+    : onlinePlaybackInput(item.track));
+  const snapshot = await applyPlaybackSessionMutation(replacePlaybackSession(inputs, index, true, playbackMode.value));
+  if (!snapshot) return;
+  clearRemotePlaybackQueue();
+  await playPlaybackSessionCurrent(snapshot);
+}
+
 function selectCollection(collectionId: string) {
   navigateTo({ section: "collection", pluginId: null, collectionId });
 }
@@ -1083,6 +1245,8 @@ function locationsMatch(left: AppLocation, right: AppLocation) {
 
 function applyLocation(location: AppLocation) {
   immersive.value = false;
+  settingsQuery.value = "";
+  pendingSetting = "";
   activeSection.value = location.section;
   activePluginId.value = location.pluginId;
   activeCollectionId.value = location.collectionId;
@@ -1165,7 +1329,7 @@ async function loadAudioSourceNavigation() {
 async function loadCollectionNavigation() {
   try {
     const collections = await listMusicCollections();
-    musicCollections.value = Array.isArray(collections) ? collections : [];
+    musicCollections.value = Array.isArray(collections) ? orderedCollections(collections) : [];
     if (
       activeSection.value === "collection"
       && !musicCollections.value.some((collection) => collection.id === activeCollectionId.value)
@@ -1400,13 +1564,28 @@ function collectionMutationMessage(
   );
 }
 
-function showCollectionNotice(message: string) {
+async function undoCollectionRemoval() {
+  const collectionId = undoCollectionId.value;
+  if (!collectionId) return;
+  undoCollectionId.value = null;
+  try {
+    const mutation = await invoke<MusicCollectionMutation>(TAURI_COMMANDS.undoMusicCollectionRemoval, { collectionId });
+    updateCollectionSummary(mutation.collection);
+    showCollectionNotice(t("Tracks restored"));
+  } catch (error) {
+    showCollectionNotice(normalizeError(error));
+  }
+}
+
+function showCollectionNotice(message: string, undoId: string | null = null) {
+  undoCollectionId.value = undoId;
   collectionNotice.value = message;
   if (collectionNoticeTimer) clearTimeout(collectionNoticeTimer);
   collectionNoticeTimer = setTimeout(() => {
     collectionNotice.value = null;
     collectionNoticeTimer = null;
-  }, 4_000);
+    undoCollectionId.value = null;
+  }, undoId ? 8_000 : 4_000);
 }
 
 function openLocalMusicContextMenu(event: MouseEvent) {
@@ -1419,7 +1598,7 @@ function openCollectionContextMenu(event: MouseEvent, collectionId: string) {
   event.preventDefault();
   localMusicContextMenu.value = null;
   collectionContextMenu.value = {
-    ...viewportMenuPosition(event.clientX, event.clientY, 220, 128),
+    ...viewportMenuPosition(event.clientX, event.clientY, 224, 152),
     collectionId,
   };
 }
@@ -1460,8 +1639,9 @@ async function confirmCollectionDelete() {
     musicCollections.value = musicCollections.value.filter(
       (candidate) => candidate.id !== collection.id,
     );
-  if (activeCollectionId.value === collection.id) {
-    replaceCurrentLocation({ section: "local", pluginId: null, collectionId: null });
+    collectionViews.delete(collection.id);
+    if (activeCollectionId.value === collection.id) {
+      replaceCurrentLocation({ section: "local", pluginId: null, collectionId: null });
     }
     collectionDeleteTarget.value = null;
     showCollectionNotice(t("Deleted {name}.", { name: collection.name }));
@@ -1473,6 +1653,12 @@ async function confirmCollectionDelete() {
 }
 
 function handleCollectionDragOver(event: DragEvent, collectionId: string) {
+  if (draggedCollection.value) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    collectionDropTargetId.value = collectionId;
+    return;
+  }
   if (musicCollections.value.find((collection) => collection.id === collectionId)?.smartRules) {
     return;
   }
@@ -1498,6 +1684,11 @@ function handleCollectionDragLeave(event: DragEvent, collectionId: string) {
 async function handleCollectionDrop(event: DragEvent, collectionId: string) {
   event.preventDefault();
   collectionDropTargetId.value = null;
+  if (draggedCollection.value) {
+    moveCollection(draggedCollection.value, musicCollections.value.findIndex((item) => item.id === collectionId));
+    endCollectionDrag();
+    return;
+  }
   if (musicCollections.value.find((collection) => collection.id === collectionId)?.smartRules) {
     return;
   }
@@ -1870,6 +2061,7 @@ async function playPlaybackSessionCurrent(
   }
   const started = await applyPlaybackSessionMutation(markPlaybackSessionStarted());
   if (started) {
+    recentPlaybackId.value = item.id;
     scheduleNextOnlinePreload();
     if (started.streamOpen && started.upcoming.length <= 1) {
       void loadMoreRemoteQueue();
@@ -2722,6 +2914,10 @@ function trackSubtitle(track: LocalTrack) {
         </div>
 
         <div v-else-if="activeSection === 'collection' && activeCollection" class="navbar-end w-auto gap-1">
+          <button class="btn btn-square btn-ghost btn-sm" :aria-label="t('Change collection cover')" :title="t('Change collection cover')" @click="collectionCover = activeCollection">
+            <img v-if="activeCollection.coverUrl" :src="activeCollection.coverUrl" class="size-7 rounded object-cover" alt="" />
+            <ImagePlus v-else :size="16" />
+          </button>
           <button
             class="btn btn-square btn-ghost btn-sm"
             type="button"
@@ -2815,6 +3011,7 @@ function trackSubtitle(track: LocalTrack) {
               @add-to-collection="addCollectionItemsToCollection"
               @create-collection="createCollectionFromCollectionItems"
               @changed="updateCollectionSummary"
+              @removed="showCollectionNotice"
               @error="showLibraryError"
             />
 
@@ -2844,8 +3041,25 @@ function trackSubtitle(track: LocalTrack) {
           <AudioSourceManager :actions-target="managerActions" @sources-changed="updateAudioSourceRecords" />
         </section>
 
+        <section v-if="activeSection === 'recent'" class="mx-auto max-w-4xl px-4 py-4">
+          <div v-if="appError" role="alert" class="alert alert-error">{{ appError }}</div>
+          <p v-if="!recentItems.length" class="py-16 text-center text-sm text-muted">{{ t("No recently played tracks") }}</p>
+          <ul v-else class="list divide-y divide-base-300 rounded bg-base-100">
+            <li v-for="(item, index) in recentItems" :key="item.id">
+              <button class="list-row w-full items-center text-left hover:bg-base-200" @click="playRecent(index)">
+                <PlaybackQueueArtwork :item="item" />
+                <span class="min-w-0">
+                  <span class="block truncate text-sm font-medium">{{ playbackQueueItemTitle(item) }}</span>
+                  <span class="block truncate text-xs text-muted">{{ playbackQueueItemSubtitle(item) }}</span>
+                </span>
+                <Play :size="16" />
+              </button>
+            </li>
+          </ul>
+        </section>
+
         <section
-          v-show="activeSection === 'online'"
+          v-show="activeSection === 'online' || activeSection === 'downloads'"
           class="mx-auto flex min-h-full w-full max-w-7xl flex-col gap-4 px-4 py-4 lg:px-6"
         >
           <div v-if="appError" role="alert" class="alert alert-error py-2">
@@ -2861,12 +3075,15 @@ function trackSubtitle(track: LocalTrack) {
             </button>
           </div>
           <div
-            class="music-workspace grid min-w-0 items-start gap-4 grid-cols-1"
+            class="grid min-w-0 items-start gap-4 grid-cols-1" :class="{ 'music-workspace': activeSection === 'online' }"
           >
             <OnlineMusic
               ref="onlineMusic"
               class="min-w-0 min-[1000px]:col-start-1 min-[1000px]:row-start-1"
               :is-active="activeSection === 'online'"
+              :downloads="activeSection === 'downloads'"
+              @open-downloads="selectSection('downloads')"
+              @open-search="selectSection('online')"
               :audio-sources="audioSourceRecords"
               :selected-audio-source-id="playbackAudioSourceId"
               :active-online-track="activeOnlineTrack"
@@ -2934,6 +3151,25 @@ function trackSubtitle(track: LocalTrack) {
           v-if="activeSection === 'settings'"
           class="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5 lg:px-6"
         >
+          <div class="flex flex-col gap-2" @keydown.esc="settingsQuery = ''">
+            <label class="input input-sm w-full">
+              <Search :size="16" aria-hidden="true" />
+              <input
+                v-model="settingsQuery" type="search" autocomplete="off"
+                :aria-label="t('Search settings')" :placeholder="t('Search settings')"
+                @keydown.enter.prevent="!$event.isComposing && settingsResults.length && openSetting(settingsResults[0])"
+              />
+            </label>
+            <ul v-if="settingsResults.length" class="menu max-h-64 w-full flex-nowrap overflow-y-auto rounded bg-base-100" :aria-label="t('Search results')">
+              <li v-for="result in settingsResults" :key="result.target">
+                <button type="button" class="flex justify-between" @click="openSetting(result)">
+                  {{ t(result.label) }}
+                  <span class="shrink-0 text-xs text-muted">{{ t(result.tab.label) }}</span>
+                </button>
+              </li>
+            </ul>
+            <p v-else-if="settingsQuery.trim()" class="text-sm text-muted" role="status">{{ t("No matching settings") }}</p>
+          </div>
           <div class="border-b border-base-300">
             <div
               role="tablist"
@@ -2963,7 +3199,7 @@ function trackSubtitle(track: LocalTrack) {
           </div>
 
           <div
-            :id="SETTINGS_PANEL_ID"
+            :id="SETTINGS_PANEL_ID" ref="settingsPanel"
             :aria-labelledby="settingsTabId(activeSettingsTab)"
             class="flex min-w-0 flex-col gap-4"
             role="tabpanel"
@@ -3099,7 +3335,7 @@ function trackSubtitle(track: LocalTrack) {
                     <ul class="divide-y divide-base-300">
                       <li
                         v-for="shortcut in group.shortcuts"
-                        :key="shortcut.id"
+                        :key="shortcut.id" :id="`shortcut-${shortcut.id}`" tabindex="-1"
                         class="flex min-h-11 flex-wrap items-center justify-between gap-2 py-2 sm:flex-nowrap sm:gap-4"
                       >
                         <span class="min-w-0 text-sm">{{ t(shortcut.label) }}</span>
@@ -3125,7 +3361,7 @@ function trackSubtitle(track: LocalTrack) {
                 </div>
               </section>
 
-              <SystemShortcutSettings
+              <SystemShortcutSettings id="system-shortcuts" tabindex="-1"
                 :applying-action="applyingGlobalShortcut"
                 :available="globalShortcuts.available"
                 :bindings="globalShortcutBindings"
@@ -3155,6 +3391,7 @@ function trackSubtitle(track: LocalTrack) {
                 <button
                   class="btn btn-sm shrink-0"
                   type="button"
+                  id="music-folder"
                   :disabled="isChoosingFolder || scanStatus.isRunning"
                   @click="chooseFolder"
                 >
@@ -3167,6 +3404,7 @@ function trackSubtitle(track: LocalTrack) {
             <OnlineMusicSettingsPanel
               v-if="activeSettingsTab === 'online'"
               :audio-sources="audioSourceRecords"
+              @ready="focusSetting"
               @settings-changed="handleOnlineMusicSettingsChanged"
             />
 
@@ -3184,7 +3422,7 @@ function trackSubtitle(track: LocalTrack) {
               />
             </template>
 
-            <AppUpdateSettings
+            <AppUpdateSettings id="update-settings" tabindex="-1"
               v-if="activeSettingsTab === 'updates'"
               :current-version="appUpdater.currentVersion.value"
               :update="appUpdater.availableUpdate.value"
@@ -3215,6 +3453,15 @@ function trackSubtitle(track: LocalTrack) {
       </section>
       </div>
 
+      <CoverDialog
+        v-if="collectionCover"
+        action="change"
+        :title="collectionCover.name"
+        :collection-id="collectionCover.id"
+        :cover-url="collectionCover.coverUrl ?? null"
+        @saved-collection="updateCollectionSummary"
+        @close="collectionCover = null"
+      />
       <CoverDialog
         v-if="coverAction"
         :action="coverAction" :title="activeTrack?.album || nowPlayingTitle"
@@ -3602,7 +3849,7 @@ function trackSubtitle(track: LocalTrack) {
 
     <div class="drawer-side z-40" :inert="immersive" :class="{ 'invisible!': immersive }">
       <label for="app-sidebar" :aria-label="t('Close navigation')" class="drawer-overlay"></label>
-      <aside class="app-sidebar-panel relative flex min-h-full w-60 flex-col border-r border-base-300 bg-base-100">
+      <aside class="app-sidebar-panel relative flex h-full w-60 flex-col border-r border-base-300 bg-base-100">
         <PanelResizeHandle v-if="!layout.compact" v-model="layout.sidebar" :min="192" :max="360" :label="t('Resize navigation')" class="right-0 hidden min-[1200px]:block" />
         <div class="flex min-h-16 items-center gap-3 px-4">
           <img class="size-9 shrink-0" :src="fikaLogoUrl" alt="" />
@@ -3613,108 +3860,88 @@ function trackSubtitle(track: LocalTrack) {
           <ul
             class="menu menu-md min-h-0 w-full flex-1 flex-nowrap gap-1 overflow-y-auto p-0"
           >
-            <template v-for="section in mainSections" :key="section.id">
-              <template v-if="section.id === 'local'">
-                <li class="group/local">
-                  <div
-                    class="flex min-h-10 items-center rounded px-1"
-                    :class="[
-                      activeSection === 'local'
-                        ? 'bg-neutral text-neutral-content'
-                        : activeSection === 'collection'
-                          ? 'bg-base-200'
-                          : 'hover:bg-base-200',
-                    ]"
-                    @contextmenu="openLocalMusicContextMenu"
-                  >
-                    <button
-                      class="flex min-w-0 flex-1 items-center gap-2 self-stretch px-2 text-left"
-                      type="button"
-                      data-section-id="local"
-                      :aria-label="t('Local Music')" :title="t('Local Music')"
-                      :aria-current="activeSection === 'local' ? 'page' : undefined"
-                      @click="selectSection('local')"
-                      @dblclick="playLocalMusicFromSidebar"
-                    >
-                      <Library :size="18" aria-hidden="true" />
-                      <span class="min-w-0 flex-1 truncate">{{ t("Local Music") }}</span>
-                    </button>
-                    <button
-                      class="btn btn-square btn-ghost btn-xs size-7 shrink-0"
-                      :class="activeSection === 'local' ? 'text-neutral-content' : undefined"
-                      type="button"
-                      :aria-label="collectionsExpanded ? t('Collapse Collections') : t('Expand Collections')"
-                      :aria-expanded="collectionsExpanded"
-                      :title="collectionsExpanded ? t('Collapse Collections') : t('Expand Collections')"
-                      @click.stop="collectionsExpanded = !collectionsExpanded"
-                    >
-                      <ChevronRight
-                        class="transition-transform"
-                        :class="{ 'rotate-90': collectionsExpanded }"
-                        :size="15"
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <button
-                      class="btn btn-square btn-ghost btn-xs size-7 shrink-0"
-                      :class="activeSection === 'local' ? 'text-neutral-content' : undefined"
-                      type="button"
-                      :aria-label="t('New Collection')"
-                      :title="t('New Collection')"
-                      @click.stop="openCreateCollection()"
-                    >
-                      <Plus :size="15" aria-hidden="true" />
-                    </button>
-                  </div>
-                </li>
-
-                <template v-if="collectionsExpanded">
-            <li v-for="collection in musicCollections" :key="collection.id">
-                    <button
-                      type="button"
-                      class="group/collection min-h-9 gap-2 pl-9 pr-2"
-                      :class="[
-                        { 'menu-active': activeSection === 'collection' && activeCollectionId === collection.id },
-                        collectionDropTargetId === collection.id ? 'outline outline-2 -outline-offset-2 outline-primary' : '',
-                      ]"
-                      :aria-current="activeSection === 'collection' && activeCollectionId === collection.id ? 'page' : undefined"
-                      :data-collection-id="collection.id"
-                      :aria-label="collection.name"
-                      :title="collection.smartRules
-                        ? t('{name} (Smart Collection, {count} tracks)', { name: collection.name, count: collection.itemCount })
-                        : t('{name} ({count} tracks)', { name: collection.name, count: collection.itemCount })"
-                      @click="selectCollection(collection.id)"
-                      @dblclick="playCollectionFromSidebar(collection)"
-                      @contextmenu="openCollectionContextMenu($event, collection.id)"
-                      @dragover="handleCollectionDragOver($event, collection.id)"
-                      @dragleave="handleCollectionDragLeave($event, collection.id)"
-                      @drop="handleCollectionDrop($event, collection.id)"
-                    >
-                      <Sparkles v-if="collection.smartRules" class="shrink-0" :size="16" aria-hidden="true" />
-                      <ListMusic v-else class="shrink-0" :size="16" aria-hidden="true" />
-                      <span class="min-w-0 flex-1 truncate text-left">{{ collection.name }}</span>
-                      <span class="shrink-0 text-xs tabular-nums opacity-60">
-                        {{ collection.itemCount }}
-                      </span>
-                    </button>
-                  </li>
-                </template>
-              </template>
-
-              <li v-else>
+            <li class="menu-title">{{ t("Music") }}</li>
+            <li v-for="section in mainSections" :key="section.id">
+              <button
+                type="button" class="min-h-10"
+                :data-section-id="section.id"
+                :aria-label="t(section.label)" :title="t(section.label)"
+                :class="{ 'menu-active': activeSection === section.id }"
+                :aria-current="activeSection === section.id ? 'page' : undefined"
+                @click="selectSection(section.id)"
+                @dblclick="section.id === 'local' && playLocalMusicFromSidebar()"
+                @contextmenu="section.id === 'local' && openLocalMusicContextMenu($event)"
+              >
+                <component :is="section.icon" :size="18" aria-hidden="true" />
+                <span>{{ t(section.label) }}</span>
+              </button>
+            </li>
+            <li class="mt-3">
+              <div class="collection-heading flex items-center gap-1 px-2 py-0.5">
                 <button
-                  type="button"
-                  :data-section-id="section.id"
-                  :aria-label="t(section.label)" :title="t(section.label)"
-                  :class="{ 'menu-active': activeSection === section.id }"
-                  :aria-current="activeSection === section.id ? 'page' : undefined"
-                  @click="selectSection(section.id)"
+                  class="flex min-w-0 flex-1 items-center gap-1 text-xs font-medium text-muted"
+                  :aria-label="collectionsExpanded ? t('Collapse Collections') : t('Expand Collections')"
+                  :aria-expanded="collectionsExpanded"
+                  :title="collectionsExpanded ? t('Collapse Collections') : t('Expand Collections')"
+                  @click="collectionsExpanded = !collectionsExpanded"
                 >
-                  <component :is="section.icon" :size="18" aria-hidden="true" />
-                  <span>{{ t(section.label) }}</span>
+                  <ChevronRight class="transition-transform" :class="{ 'rotate-90': collectionsExpanded }" :size="15" />
+                  <span class="truncate">{{ t("My Collections") }}</span>
+                </button>
+                <button class="btn btn-square btn-ghost btn-xs size-7" :aria-label="t('New Collection')" :title="t('New Collection')" @click="openCreateCollection()">
+                  <Plus :size="15" />
+                </button>
+              </div>
+            </li>
+            <template v-if="collectionsExpanded">
+              <li v-for="(collection, index) in musicCollections" :key="collection.id">
+                <button
+                  type="button" draggable="true" class="min-h-10 gap-2"
+                  :class="{
+                    'menu-active': activeCollectionId === collection.id,
+                    'ring-2 ring-inset ring-primary bg-primary/15': collectionDropTargetId === collection.id && !draggedCollection,
+                    'border-t-2 border-primary': collectionDropTargetId === collection.id && draggedCollection && draggedCollectionIndex > index,
+                    'border-b-2 border-primary': collectionDropTargetId === collection.id && draggedCollection && draggedCollectionIndex < index,
+                  }"
+                  :aria-current="activeCollectionId === collection.id ? 'page' : undefined"
+                  :data-collection-id="collection.id"
+                  :aria-label="collection.name"
+                  :title="collection.smartRules
+                    ? t('{name} (Smart Collection, {count} tracks)', { name: collection.name, count: collection.itemCount })
+                    : t('{name} ({count} tracks)', { name: collection.name, count: collection.itemCount })"
+                  @click="selectCollection(collection.id)"
+                  @dblclick="playCollectionFromSidebar(collection)"
+                  @contextmenu="openCollectionContextMenu($event, collection.id)"
+                  @dragstart="startCollectionDrag($event, collection.id)"
+                  @dragend="endCollectionDrag"
+                  @dragover="handleCollectionDragOver($event, collection.id)"
+                  @dragleave="handleCollectionDragLeave($event, collection.id)"
+                  @drop="handleCollectionDrop($event, collection.id)"
+                  @keydown.alt.up.prevent="moveCollection(collection.id, index - 1)"
+                  @keydown.alt.down.prevent="moveCollection(collection.id, index + 1)"
+                  aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                >
+                  <div v-if="collection.coverUrl" class="relative size-6 shrink-0">
+                    <img :src="collection.coverUrl" class="size-full rounded object-cover" alt="" draggable="false" />
+                    <Sparkles v-if="collection.smartRules" class="absolute -bottom-1 -right-1 rounded-full bg-base-100 text-base-content" :size="13" aria-hidden="true" />
+                  </div>
+                  <Sparkles v-else-if="collection.smartRules" :size="18" aria-hidden="true" />
+                  <ListMusic v-else :size="18" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate text-left">{{ collection.name }}</span>
+                  <span class="text-xs tabular-nums opacity-60">{{ collection.itemCount }}</span>
                 </button>
               </li>
             </template>
+            <li class="mt-3">
+              <button
+                type="button" data-section-id="downloads" :aria-label="t('Downloads')" :title="t('Downloads')"
+                :class="{ 'menu-active': activeSection === 'downloads' }"
+                :aria-current="activeSection === 'downloads' ? 'page' : undefined"
+                @click="selectSection('downloads')"
+              >
+                <Download :size="18" /><span>{{ t("Downloads") }}</span>
+              </button>
+            </li>
 
             <li v-if="enabledPlugins.length" class="menu-title mt-3">
               <span>{{ t("Enabled plugins") }}</span>
@@ -3742,6 +3969,16 @@ function trackSubtitle(track: LocalTrack) {
           <ul
             class="menu menu-md w-full shrink-0 gap-1 p-0 pt-4"
           >
+            <li v-for="section in managementSections" :key="section.id">
+              <button
+                :data-section-id="section.id" :aria-label="t(section.label)" :title="t(section.label)"
+                :class="{ 'menu-active': activeSection === section.id }"
+                :aria-current="activeSection === section.id ? 'page' : undefined"
+                @click="selectSection(section.id)"
+              >
+                <component :is="section.icon" :size="18" /><span>{{ t(section.label) }}</span>
+              </button>
+            </li>
             <li>
               <button
                 type="button"
@@ -3803,6 +4040,11 @@ function trackSubtitle(track: LocalTrack) {
         data-sidebar-context-menu
         :aria-label="t('Collection actions')"
       >
+        <li>
+          <button type="button" @click="collectionCover = collectionForContextMenu(); closeSidebarContextMenus()">
+            <ImagePlus :size="16" /> {{ t("Change collection cover") }}
+          </button>
+        </li>
         <li>
           <button type="button" @click="renameContextCollection">
             <Pencil :size="16" aria-hidden="true" />
@@ -4160,6 +4402,7 @@ function trackSubtitle(track: LocalTrack) {
         <div class="alert alert-success py-2 text-sm shadow-lg">
           <Check :size="16" aria-hidden="true" />
           <span>{{ collectionNotice }}</span>
+          <button v-if="undoCollectionId" class="btn btn-sm" @click="undoCollectionRemoval">{{ t("Undo") }}</button>
         </div>
       </div>
     </Teleport>

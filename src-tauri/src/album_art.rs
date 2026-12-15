@@ -352,23 +352,7 @@ impl AlbumArtService {
                 )?;
             return Ok(None);
         };
-        let bytes = data_url
-            .split_once(',')
-            .filter(|(prefix, data)| {
-                matches!(*prefix, "data:image/jpeg;base64" | "data:image/png;base64")
-                    && data.len() <= MAX_SOURCE_IMAGE_BYTES.div_ceil(3) * 4
-            })
-            .and_then(|(_, data)| BASE64_STANDARD.decode(data).ok())
-            .filter(|bytes| {
-                bytes.len() <= MAX_SOURCE_IMAGE_BYTES
-                    && matches!(
-                        image::guess_format(bytes),
-                        Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png)
-                    )
-            })
-            .ok_or_else(|| {
-                AlbumArtError::InvalidResponse("Expected a JPEG or PNG up to 4 MB".to_owned())
-            })?;
+        let bytes = decode_cover(data_url)?;
         let jpeg = normalize_jpeg(&bytes, false)?;
         self.db.lock().map_err(|_| AlbumArtError::StatePoisoned("db"))?.execute(
             "INSERT OR REPLACE INTO album_cover_overrides (group_id, thumbnail, original) VALUES (?1, ?2, ?3)",
@@ -1591,7 +1575,36 @@ fn primary_tag_mut(tagged_file: &mut TaggedFile) -> Result<&mut Tag, AlbumArtErr
     })
 }
 
+fn decode_cover(data_url: &str) -> Result<Vec<u8>, AlbumArtError> {
+    data_url
+        .split_once(',')
+        .filter(|(prefix, data)| {
+            matches!(*prefix, "data:image/jpeg;base64" | "data:image/png;base64")
+                && data.len() <= MAX_SOURCE_IMAGE_BYTES.div_ceil(3) * 4
+        })
+        .and_then(|(_, data)| BASE64_STANDARD.decode(data).ok())
+        .filter(|bytes| {
+            bytes.len() <= MAX_SOURCE_IMAGE_BYTES
+                && matches!(
+                    image::guess_format(bytes),
+                    Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png)
+                )
+        })
+        .ok_or_else(|| {
+            AlbumArtError::InvalidResponse("Expected a JPEG or PNG up to 4 MB".to_owned())
+        })
+}
+
+pub(crate) fn collection_cover(data_url: &str) -> Result<String, AlbumArtError> {
+    let bytes = decode_cover(data_url)?;
+    Ok(jpeg_data_url(&resize_jpeg(&bytes, false, 112)?))
+}
+
 fn normalize_jpeg(bytes: &[u8], upscale: bool) -> Result<Vec<u8>, AlbumArtError> {
+    resize_jpeg(bytes, upscale, OUTPUT_IMAGE_EDGE)
+}
+
+fn resize_jpeg(bytes: &[u8], upscale: bool, max_edge: u32) -> Result<Vec<u8>, AlbumArtError> {
     if bytes.is_empty() || bytes.len() > MAX_EMBEDDED_IMAGE_BYTES {
         return Err(AlbumArtError::InvalidResponse(
             "cover image size is outside the supported range".to_owned(),
@@ -1605,8 +1618,8 @@ fn normalize_jpeg(bytes: &[u8], upscale: bool) -> Result<Vec<u8>, AlbumArtError>
         ));
     }
     let image = image::load_from_memory(bytes)?;
-    let normalized = if upscale || width > OUTPUT_IMAGE_EDGE || height > OUTPUT_IMAGE_EDGE {
-        image.resize(OUTPUT_IMAGE_EDGE, OUTPUT_IMAGE_EDGE, FilterType::Lanczos3)
+    let normalized = if upscale || width > max_edge || height > max_edge {
+        image.resize(max_edge, max_edge, FilterType::Lanczos3)
     } else {
         image
     };
@@ -2362,6 +2375,15 @@ mod tests {
 
         assert!(release_tracklist_matches(&target, &matching));
         assert!(!release_tracklist_matches(&target, &wrong_disc_split));
+    }
+
+    #[test]
+    fn collection_cover_should_store_a_small_thumbnail_and_reject_invalid_data() {
+        let original = jpeg_data_url(&jpeg_fixture(500, 500));
+        let thumbnail = collection_cover(&original).unwrap();
+        let image = image::load_from_memory(&decode_cover(&thumbnail).unwrap()).unwrap();
+        assert_eq!((image.width(), image.height()), (112, 112));
+        assert!(collection_cover("data:image/jpeg;base64,YQ==").is_err());
     }
 
     #[test]

@@ -153,8 +153,18 @@ html.desktop-lyrics-root #app {
   .compact-navigation .app-sidebar-panel {
     width: 4.25rem;
 
-    & > div > div, .menu-title, nav button span, [class~="group/local"] .btn {
+    & > div > div, .menu-title, nav button span {
       display: none;
+    }
+
+    & .collection-heading {
+      flex-direction: column;
+      padding-inline: 0;
+    }
+
+    & .collection-heading button {
+      min-height: 1.75rem;
+      width: 100%;
     }
 
     & nav button {

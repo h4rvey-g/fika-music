@@ -2,7 +2,7 @@
 import { onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "@lucide/vue";
-import { TAURI_COMMANDS, type AlbumArtSettings } from "../generated/bindings";
+import { TAURI_COMMANDS, type AlbumArtSettings, type MusicCollectionSummary } from "../generated/bindings";
 import { t } from "../i18n";
 import { normalizeError } from "../lib/errors";
 
@@ -11,9 +11,11 @@ const props = defineProps<{
   title: string;
   coverUrl: string | null;
   trackId?: number;
+  collectionId?: string;
 }>();
 const emit = defineEmits<{
   close: [];
+  savedCollection: [collection: MusicCollectionSummary];
   changed: [groupId: string, url: string | null];
 }>();
 const dialog = ref<HTMLDialogElement>();
@@ -74,6 +76,14 @@ function chooseFile(event: Event) {
 async function save(dataUrl: string | null) {
   saving.value = true;
   try {
+    if (props.collectionId) {
+      const collection = await invoke<MusicCollectionSummary>(TAURI_COMMANDS.setMusicCollectionCover, {
+        collectionId: props.collectionId, dataUrl,
+      });
+      emit("savedCollection", collection);
+      emit("close");
+      return;
+    }
     const [groupId, url] = await invoke<[string, string | null]>(TAURI_COMMANDS.setLocalAlbumCover, {
       trackId: props.trackId, dataUrl,
     });
@@ -96,7 +106,7 @@ async function save(dataUrl: string | null) {
       </div>
       <img v-if="preview || (action === 'view' && coverUrl)" :src="preview || coverUrl!" :alt="title" class="min-h-0 self-center rounded object-contain" :class="action === 'view' ? 'max-h-[80dvh]' : 'max-h-[35dvh]'" @error="error = t('Could not read image')" />
       <template v-if="action !== 'view'">
-        <p class="text-sm text-muted">{{ t("Changes apply to this album in Fika Music only. Audio files stay unchanged.") }}</p>
+        <p v-if="!collectionId" class="text-sm text-muted">{{ t("Changes apply to this album in Fika Music only. Audio files stay unchanged.") }}</p>
         <input v-if="action === 'change'" class="file-input file-input-sm w-full" type="file" accept="image/jpeg,image/png" :aria-label="t('Choose a JPEG or PNG up to 4 MB')" :disabled="busy || saving" @change="chooseFile" />
         <p v-if="permissionRequired" class="text-sm">{{ t("Send this album and artist to MusicBrainz and fetch artwork from Cover Art Archive for this search?") }}</p>
         <span v-if="busy" class="loading loading-spinner self-center" role="status" :aria-label="t('Loading')"></span>

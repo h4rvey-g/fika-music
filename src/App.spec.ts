@@ -281,7 +281,7 @@ vi.mock("./components/CollectionBrowser.vue", () => ({
       activeOnlineTrack: { type: Object, default: null },
       isPlaying: { type: Boolean, required: true },
     },
-    emits: ["play", "addToCollection", "createCollection", "changed", "error"],
+    emits: ["play", "addToCollection", "createCollection", "changed", "removed", "error"],
     setup(_, { emit, expose }) {
       collectionBrowserMocks.startCollection.mockImplementation(async () => {
         if (collectionBrowserPlaybackItems.length) {
@@ -581,6 +581,8 @@ describe("application shell", () => {
     expect(navigation.findAll("[data-section-id]").map((button) => button.text())).toEqual([
       "Local Music",
       "Online Music",
+      "Recently played",
+      "Downloads",
       "Audio Sources",
       "Plugins",
       "Settings",
@@ -794,7 +796,7 @@ describe("application shell", () => {
         .get('nav[aria-label="主导航"]')
         .findAll("[data-section-id]")
         .map((button) => button.text()),
-    ).toEqual(["本地音乐", "在线音乐", "音频源", "插件", "设置"]);
+    ).toEqual(["本地音乐", "在线音乐", "最近播放", "下载", "音频源", "插件", "设置"]);
     expect(document.documentElement.lang).toBe("zh-CN");
     expect(JSON.parse(localStorage.getItem(UI_PREFERENCES_STORAGE_KEY) ?? "{}").locale)
       .toBe("zh-CN");
@@ -802,7 +804,87 @@ describe("application shell", () => {
     wrapper.unmount();
   });
 
-  it("expands Collections below Local Music and creates a named Collection", async () => {
+  it("finds settings in either language and focuses the loaded control", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.get('[data-section-id="settings"]').trigger("click");
+    const input = wrapper.get('input[aria-label="Search settings"]');
+    await input.setValue("quality");
+    expect(wrapper.findAll('[aria-label="Search results"] button')).toHaveLength(2);
+    await input.setValue("缓存");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get("#playback-cache").element);
+    await input.setValue("does not exist");
+    expect(wrapper.text()).toContain("No matching settings");
+    await input.trigger("keydown", { key: "Escape" });
+    expect(wrapper.text()).not.toContain("No matching settings");
+    wrapper.unmount();
+  });
+
+  it("starts the selected recent track with the rest of the list queued", async () => {
+    const invoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "recently_played") return Promise.resolve([
+        { kind: "local", id: "a", track: createLocalTrack({ id: 2, title: "Previous" }) },
+        { kind: "local", id: "b", track: createLocalTrack({ id: 1, title: "Older" }) },
+      ]);
+      if (command === "local_track_media_source") return Promise.resolve({ filePath: "/music/second.mp3" });
+      return invoke?.(command, args);
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-section-id="recent"]').trigger("click");
+    await flushPromises();
+    const recent = wrapper.get("main ul.list button");
+    expect(recent.text()).toContain("Previous");
+    await recent.trigger("click");
+    await flushPromises();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("replace_playback_session", expect.objectContaining({
+      tracks: [{ kind: "local", trackId: 2 }, { kind: "local", trackId: 1 }],
+      startIndex: 0, autoplay: true,
+    }));
+    wrapper.unmount();
+  });
+
+  it("preserves online search when switching to and from Downloads", async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-section-id="online"]').trigger("click");
+    const search = 'input[aria-label="Search Online Music"]';
+    await wrapper.get(search).setValue("Jazz");
+    await wrapper.get("[data-online-download-tab]").trigger("click");
+    expect(wrapper.get("h1").text()).toBe("Downloads");
+    expect(wrapper.find(search).exists()).toBe(false);
+    await wrapper.get('[data-section-id="online"]').trigger("click");
+    expect(wrapper.get<HTMLInputElement>(search).element.value).toBe("Jazz");
+    wrapper.unmount();
+  });
+
+  it("saves reordered collections and undoes removal from the source collection", async () => {
+    listedCollections = ["Morning", "Evening"].map((name) => ({
+      id: name, name, itemCount: 2, localCount: 2, onlineCount: 0,
+      createdAt: 1, updatedAt: 1, smartRules: null,
+    }));
+    const wrapper = mount(App);
+    await flushPromises();
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+    await wrapper.get('[data-collection-id="Evening"]').trigger("dragstart", { dataTransfer });
+    await wrapper.get('[data-collection-id="Morning"]').trigger("drop", { dataTransfer });
+    expect(JSON.parse(localStorage.getItem("fika.collection-order")!)).toEqual(["Evening", "Morning"]);
+    expect(wrapper.findAll("[data-collection-id]")[0].attributes("data-collection-id")).toBe("Evening");
+    await wrapper.get('[data-collection-id="Evening"]').trigger("click");
+    wrapper.getComponent({ name: "CollectionBrowser" }).vm.$emit("removed", "1 track removed", "Evening");
+    await wrapper.get('[data-collection-id="Morning"]').trigger("click");
+    tauriMocks.invoke.mockResolvedValueOnce({ collection: listedCollections[1] });
+    const undo = new DOMWrapper(document.body.querySelector(".toast button")!);
+    await undo.trigger("click");
+    await flushPromises();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("undo_music_collection_removal", { collectionId: "Evening" });
+    wrapper.unmount();
+  });
+
+  it("expands Collections below music navigation and creates a named Collection", async () => {
     listedCollections = [{
       id: "collection-1",
       name: "Morning",
@@ -820,7 +902,7 @@ describe("application shell", () => {
     const collection = navigation.get('[data-collection-id="collection-1"]');
     const online = navigation.get('[data-section-id="online"]');
     expect(
-      collection.element.compareDocumentPosition(online.element)
+      online.element.compareDocumentPosition(collection.element)
       & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -1152,7 +1234,7 @@ describe("application shell", () => {
     const target = wrapper.get('[data-collection-id="collection-1"]');
 
     await target.trigger("dragover", { dataTransfer });
-    expect(target.classes()).toContain("outline-primary");
+    expect(target.classes()).toContain("ring-primary");
     await target.trigger("drop", { dataTransfer });
     await flushPromises();
 

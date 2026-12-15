@@ -217,6 +217,7 @@ describe("CollectionBrowser", () => {
       collectionId: "collection-1",
       itemIds: ["item-local"],
     });
+    expect(wrapper.emitted("removed")?.[0]).toEqual(["1 track removed", "collection-1"]);
     expect(wrapper.emitted("changed")?.[0]).toEqual([
       expect.objectContaining({ itemCount: 1, localCount: 0 }),
     ]);
