@@ -3,6 +3,8 @@ import { useAlbumCovers } from "../composables/use-album-covers";
 import {
   computed,
   nextTick,
+  onActivated,
+  onDeactivated,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -153,6 +155,16 @@ const pendingCoverIds = new Set<string>();
 const coverQueue: string[] = [];
 
 let loadGeneration = 0;
+let active = true;
+let needsRefresh = false;
+let lastScrollTop = view?.scrollTop ?? 0;
+let lastScrollLeft = view?.scrollLeft ?? 0;
+
+function rememberScroll() {
+  if (!active || !scrollViewport.value) return;
+  lastScrollTop = scrollViewport.value.scrollTop;
+  lastScrollLeft = scrollViewport.value.scrollLeft;
+}
 let componentUnmounted = false;
 let pendingCollectionLoad: { collectionId: string; promise: Promise<void> } | null = null;
 let searchWasEmpty = !searchInput.value.trim();
@@ -225,7 +237,7 @@ const isSmartCollection = computed(() => Boolean(detail.value?.collection.smartR
 
 watch(
   () => [props.collectionId, props.refreshKey] as const,
-  () => void loadCollection(),
+  refreshWhenActive,
 );
 
 watch([searchInput, filter], ([value]) => {
@@ -260,12 +272,34 @@ onMounted(() => {
   void initializeLibraryFeatures();
 });
 
+onDeactivated(() => {
+  active = false;
+  closeMenus();
+  stopResize();
+  propertiesTrack.value = null;
+  coverReview.value = null;
+  metadataConfirmOpen.value = false;
+  coverQueue.length = 0;
+});
+
+onActivated(() => {
+  if (active) return;
+  active = true;
+  if (scrollViewport.value) {
+    scrollViewport.value.scrollTop = lastScrollTop;
+    scrollViewport.value.scrollLeft = lastScrollLeft;
+  }
+  if (needsRefresh) void loadCollection();
+  scheduleVisibleCovers();
+});
+
 onBeforeUnmount(() => {
+  rememberScroll();
   props.views?.set(props.collectionId, {
     search: searchInput.value, filter: filter.value, fields: searchFields.value,
     sortField: sortField.value, sortDirection: sortDirection.value, temporarySort: temporaryRelevanceSort,
     selected: selectedItemIds.value, collapsed: collapsedGroupIds.value,
-    scrollTop: scrollViewport.value?.scrollTop ?? 0, scrollLeft: scrollViewport.value?.scrollLeft ?? 0,
+    scrollTop: lastScrollTop, scrollLeft: lastScrollLeft,
   });
   componentUnmounted = true;
   loadGeneration += 1;
@@ -278,7 +312,13 @@ onBeforeUnmount(() => {
   if (queueStatusTimer) clearTimeout(queueStatusTimer);
 });
 
+function refreshWhenActive() {
+  if (active) void loadCollection();
+  else needsRefresh = true;
+}
+
 function loadCollection() {
+  needsRefresh = false;
   const collectionId = props.collectionId;
   const generation = ++loadGeneration;
   loading.value = true;
@@ -290,20 +330,19 @@ function loadCollection() {
     try {
       const loaded = await getMusicCollection(collectionId);
       if (generation !== loadGeneration) return;
-      const restore = !detail.value && view;
+      const entering = !detail.value;
+      const selection = entering ? view?.selected : selectedItemIds.value;
       detail.value = loaded;
-      clearSelection();
-      collapsedGroupIds.value = new Set(
-        [...collapsedGroupIds.value].filter((groupId) =>
-          groups.value.some((group) => group.id === groupId)),
-      );
+      if (selection?.size) {
+        selectedItemIds.value = new Set(visibleTracks.value.map(({ item }) => item.id).filter((id) => selection.has(id)));
+      }
       await nextTick();
       scheduleVisibleCovers();
-      if (restore && scrollViewport.value) {
-        selectedItemIds.value = new Set(visibleTracks.value.map(({ item }) => item.id).filter((id) => restore.selected.has(id)));
-        scrollViewport.value.scrollTop = restore.scrollTop;
-        scrollViewport.value.scrollLeft = restore.scrollLeft;
-      } else {
+      if (!active) return;
+      if (entering && view && scrollViewport.value) {
+        scrollViewport.value.scrollTop = lastScrollTop;
+        scrollViewport.value.scrollLeft = lastScrollLeft;
+      } else if (entering) {
         scrollActiveTrackIntoView();
       }
     } catch (error) {
@@ -347,13 +386,11 @@ async function initializeLibraryFeatures() {
           (event.payload.state === "completed" || event.payload.state === "paused")
           && previous !== event.payload.state
         ) {
-          void loadCollection();
+          refreshWhenActive();
         }
       },
     );
-    unlistenLibraryChanged = await listen<LibraryChangedEvent>("library:changed", () => {
-      void loadCollection();
-    });
+    unlistenLibraryChanged = await listen<LibraryChangedEvent>("library:changed", refreshWhenActive);
   } catch (error) {
     emit("error", normalizeError(error));
   }
@@ -863,6 +900,7 @@ function dismissOnlineMetadata() {
 }
 
 function scheduleVisibleCovers() {
+  if (!active || componentUnmounted) return;
   for (const group of groups.value) {
     const groupId = group.localAlbumGroupId;
     if (
@@ -882,7 +920,7 @@ async function pumpCoverQueue() {
   if (isPumpingCovers) return;
   isPumpingCovers = true;
   try {
-    while (coverQueue.length) {
+    while (active && !componentUnmounted && coverQueue.length) {
       const groupId = coverQueue.shift();
       if (!groupId || albumCovers.value.has(groupId)) continue;
       pendingCoverIds.add(groupId);
@@ -1005,7 +1043,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
 }
 
 function scrollActiveTrackIntoView() {
-  if (scrollViewport.value?.closest("[inert]")) return;
+  if (!active || scrollViewport.value?.closest("[inert]")) return;
   const track = visibleTracks.value.find(isActive);
   if (!track || collapsedGroupIds.value.has(groupForTrack(track)?.id ?? "")) return;
   document.getElementById(`collection-row-${track.item.id}`)?.scrollIntoView({ block: "center" });
@@ -1127,6 +1165,7 @@ function taskPercent(task: { total: number; processed: number } | null) {
 }
 
 defineExpose({
+  rememberScroll,
   refresh: loadCollection,
   startCollection,
   startFirstTrack,
@@ -1295,6 +1334,7 @@ defineExpose({
     <div
       v-else
       ref="scrollViewport"
+      @scroll.passive="rememberScroll"
       class="relative min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/25"
       role="table"
       :aria-label="t('Collection tracks')"

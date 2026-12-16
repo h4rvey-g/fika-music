@@ -1,4 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
+import { h, KeepAlive, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CollectionBrowser from "./CollectionBrowser.vue";
 import type { CollectionViewState } from "../composables/use-workspace-layout";
@@ -150,6 +151,35 @@ describe("CollectionBrowser", () => {
     await second.get('[aria-label="Expand album"]').trigger("click");
     expect(second.get('[data-collection-item-id="item-local"]').attributes("aria-selected")).toBe("true");
     second.unmount();
+  });
+
+  it("keeps a revisited collection rendered without another request", async () => {
+    const active = ref(true);
+    const refreshKey = ref(0);
+    const wrapper = mount({
+      setup: () => () => h(KeepAlive, null, () => active.value ? h(CollectionBrowser, {
+        collectionId: collection.id,
+        refreshKey: refreshKey.value,
+        activeLocalTrackId: null,
+        activeOnlineTrack: null,
+        isPlaying: false,
+      }) : null),
+    });
+    await flushPromises();
+    const viewport = wrapper.get<HTMLElement>('[role="table"]');
+    viewport.element.scrollTop = 48;
+    await viewport.trigger("scroll");
+    active.value = false;
+    await flushPromises();
+    active.value = true;
+    await flushPromises();
+    expect(wrapper.get('[role="table"]').element).toBe(viewport.element);
+    expect(viewport.element.scrollTop).toBe(48);
+    expect(tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === "get_music_collection")).toHaveLength(1);
+    refreshKey.value++;
+    await flushPromises();
+    expect(tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === "get_music_collection")).toHaveLength(2);
+    wrapper.unmount();
   });
 
   it("persists ratings for local Collection tracks", async () => {

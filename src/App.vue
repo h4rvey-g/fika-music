@@ -241,6 +241,7 @@ import { viewportMenuPosition } from "./lib/viewport-layout";
 
 type LibraryBrowserInstance = {
   refresh: () => Promise<void>;
+  rememberScroll: () => void;
   startFirstTrack: () => Promise<void>;
   startRandomTrack: () => Promise<void>;
   updatePlayCount: (trackId: number, playCount: number) => void;
@@ -248,6 +249,7 @@ type LibraryBrowserInstance = {
 
 type CollectionBrowserInstance = {
   refresh: () => Promise<void>;
+  rememberScroll: () => void;
   startCollection: (collectionId?: string) => Promise<void>;
   startFirstTrack: (collectionId?: string) => Promise<void>;
   updatePlayCount: (trackId: number, playCount: number) => void;
@@ -691,7 +693,7 @@ async function setImmersive(open: boolean) {
   if (open === immersive.value) return;
   immersive.value = open;
   await nextTick();
-  (open ? exitPlayer : trackInfo).value?.focus({ preventScroll: true });
+  if (open === immersive.value) (open ? exitPlayer : trackInfo).value?.focus({ preventScroll: true });
 }
 
 watch(activePlaybackEntryId, () => { coverAction.value = null; });
@@ -962,9 +964,8 @@ function handleAppShortcut(event: KeyboardEvent) {
     return;
   }
   if (event.defaultPrevented || event.isComposing) return;
-  if (event.key === "Escape" && immersive.value && !coverAction.value) {
-    if (playbackQueueOpen.value) playbackQueueOpen.value = false;
-    else if (playbackOptionsMenu.value?.open) closePlaybackOptionsMenu();
+  if (event.key === "Escape" && immersive.value && !document.querySelector("dialog[open]")) {
+    if (playbackOptionsMenu.value?.open) closePlaybackOptionsMenu();
     else void setImmersive(false);
     event.preventDefault();
     return;
@@ -1244,6 +1245,8 @@ function locationsMatch(left: AppLocation, right: AppLocation) {
 }
 
 function applyLocation(location: AppLocation) {
+  libraryBrowser.value?.rememberScroll();
+  collectionBrowser.value?.rememberScroll();
   immersive.value = false;
   settingsQuery.value = "";
   pendingSetting = "";
@@ -2996,28 +2999,30 @@ function trackSubtitle(track: LocalTrack) {
                 @error="showLibraryError"
               />
             </KeepAlive>
-            <CollectionBrowser
-              v-if="activeSection === 'collection' && activeCollection"
-              :key="activeCollection.id"
-              :views="collectionViews"
-              ref="collectionBrowser"
-              :collection-id="activeCollection.id"
-              :refresh-key="collectionRefreshKey"
-              :active-local-track-id="activeTrack?.id ?? null"
-              :active-online-track="activeOnlineTrack"
-              :is-playing="isPlaying"
-              @play="handleCollectionPlayback"
-              @queue-tracks="queueCollectionTracks"
-              @add-to-collection="addCollectionItemsToCollection"
-              @create-collection="createCollectionFromCollectionItems"
-              @changed="updateCollectionSummary"
-              @removed="showCollectionNotice"
-              @error="showLibraryError"
-            />
+            <KeepAlive :max="2">
+              <CollectionBrowser
+                v-if="activeSection === 'collection' && activeCollection"
+                :key="activeCollection.id"
+                :views="collectionViews"
+                ref="collectionBrowser"
+                :collection-id="activeCollection.id"
+                :refresh-key="collectionRefreshKey"
+                :active-local-track-id="activeTrack?.id ?? null"
+                :active-online-track="activeOnlineTrack"
+                :is-playing="isPlaying"
+                @play="handleCollectionPlayback"
+                @queue-tracks="queueCollectionTracks"
+                @add-to-collection="addCollectionItemsToCollection"
+                @create-collection="createCollectionFromCollectionItems"
+                @changed="updateCollectionSummary"
+                @removed="showCollectionNotice"
+                @error="showLibraryError"
+              />
+            </KeepAlive>
 
             <aside v-if="!layout.hidePanel && (activeSection === 'local' || activeSection === 'collection')" class="relative hidden min-h-0 flex-col min-[1000px]:flex">
               <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-              <NowPlayingPanel v-if="!immersive" v-bind="panelProps" fill-height />
+              <NowPlayingPanel v-bind="panelProps" fill-height />
             </aside>
           </div>
         </section>
@@ -3098,7 +3103,7 @@ function trackSubtitle(track: LocalTrack) {
             />
             <aside v-if="activeSection === 'online'" class="details-panel relative min-w-0 min-[1000px]:sticky min-[1000px]:top-4">
               <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-              <NowPlayingPanel v-if="!immersive" v-bind="panelProps" />
+              <NowPlayingPanel v-bind="panelProps" />
             </aside>
           </div>
         </section>
@@ -3136,7 +3141,7 @@ function trackSubtitle(track: LocalTrack) {
           />
           <aside v-if="hasDetailsPanel" class="details-panel relative min-w-0">
             <PanelResizeHandle v-model="layout.panel" reverse :min="240" :max="480" :label="t('Resize now playing')" class="-left-3 hidden min-[1000px]:block" />
-            <NowPlayingPanel v-if="!immersive" v-bind="panelProps" />
+            <NowPlayingPanel v-bind="panelProps" />
           </aside>
         </section>
 
@@ -3441,16 +3446,18 @@ function trackSubtitle(track: LocalTrack) {
           </div>
         </section>
       </main>
-      <section v-if="immersive" class="player-width absolute inset-y-0 right-0 z-30 bg-base-100 pt-[var(--safe-area-top)]" :aria-label="t('Immersive player')">
-        <button
-          ref="exitPlayer" type="button" class="btn btn-circle btn-ghost absolute top-[calc(0.75rem+var(--safe-area-top))] left-3 z-10"
-          :title="t('Exit immersive player')" :aria-label="t('Exit immersive player')" aria-keyshortcuts="Escape"
-          @click="setImmersive(false)"
-        >
-          <ChevronDown :size="24" />
-        </button>
-        <NowPlayingPanel v-bind="panelProps" immersive />
-      </section>
+      <Transition name="immersive-motion" @before-leave="(element) => element.setAttribute('inert', '')">
+        <section v-if="immersive" class="player-width absolute inset-y-0 right-0 z-[45] bg-base-100 pt-[var(--safe-area-top)]" :aria-label="t('Immersive player')">
+          <button
+            ref="exitPlayer" type="button" class="btn btn-circle btn-ghost absolute top-[calc(0.75rem+var(--safe-area-top))] left-3 z-10"
+            :title="t('Exit immersive player')" :aria-label="t('Exit immersive player')" aria-keyshortcuts="Escape"
+            @click="setImmersive(false)"
+          >
+            <ChevronDown :size="24" />
+          </button>
+          <NowPlayingPanel v-bind="panelProps" immersive />
+        </section>
+      </Transition>
       </div>
 
       <CoverDialog
@@ -3512,8 +3519,8 @@ function trackSubtitle(track: LocalTrack) {
       />
 
       <footer
-        :class="{ 'player-width self-end': immersive }"
-        class="app-footer z-30 shrink-0 border-t border-base-300 bg-base-100/95 backdrop-blur"
+        :class="{ 'player-width': immersive }"
+        class="app-footer z-30 w-full shrink-0 self-end border-t border-base-300 bg-base-100/95 backdrop-blur"
         :aria-label="t('Playback bar')"
       >
         <div
@@ -3847,7 +3854,7 @@ function trackSubtitle(track: LocalTrack) {
       </footer>
     </div>
 
-    <div class="drawer-side z-40" :inert="immersive" :class="{ 'invisible!': immersive }">
+    <div class="drawer-side z-40" :inert="immersive">
       <label for="app-sidebar" :aria-label="t('Close navigation')" class="drawer-overlay"></label>
       <aside class="app-sidebar-panel relative flex h-full w-60 flex-col border-r border-base-300 bg-base-100">
         <PanelResizeHandle v-if="!layout.compact" v-model="layout.sidebar" :min="192" :max="360" :label="t('Resize navigation')" class="right-0 hidden min-[1200px]:block" />

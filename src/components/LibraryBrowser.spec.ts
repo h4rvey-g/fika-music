@@ -136,6 +136,7 @@ function mountLibrary(activeTrackId: number | null = null, isPlaying = false) {
 describe("LibraryBrowser", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    virtualizerMocks.firstIndex.value = 0;
     vi.useFakeTimers();
     localStorage.clear();
     queryNeedsReindex = false;
@@ -219,6 +220,45 @@ describe("LibraryBrowser", () => {
       "Plays",
     ]);
     expect(wrapper.text()).toContain("2 tracks");
+  });
+
+  it("fetches the next page before its tracks enter the virtual window", async () => {
+    const page = queryPage();
+    const items: LibraryViewItem[] = Array.from({ length: 60 }, (_, index) => ({
+      index: index + 200, kind: "track", group: null, track: tracks[0], trackIndex: index + 200,
+    }));
+    const invoke = tauriMocks.invoke.getMockImplementation();
+    tauriMocks.invoke.mockImplementation((command, args) => {
+      if (command === "query_local_library") {
+        return Promise.resolve({
+          ...page, virtualTotal: 260,
+          items: Array.from({ length: 200 }, (_, index) => ({
+            ...page.items[2], index, trackIndex: index,
+          })),
+        });
+      }
+      if (command === "local_library_view_range") {
+        return Promise.resolve({ offset: 200, items, leadingHeader: null, snapshotId: page.snapshotId });
+      }
+      return invoke?.(command, args);
+    });
+    const wrapper = mountLibrary();
+    await flushPromises();
+
+    // The test virtualizer still shows the start of the library, outside this page.
+    expect(wrapper.find("#library-row-200").exists()).toBe(false);
+    expect(tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === "local_library_view_range")).toEqual([]);
+
+    virtualizerMocks.firstIndex.value = 140;
+    await flushPromises();
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("local_library_view_range", {
+      snapshotId: page.snapshotId, offset: 200, limit: 200,
+    });
+    expect(wrapper.find("#library-row-200").exists()).toBe(false);
+    virtualizerMocks.firstIndex.value = 200;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get("#library-row-200").text()).toContain(tracks[0].title);
+    wrapper.unmount();
   });
 
   it("filters by album without replacing the saved search scope", async () => {

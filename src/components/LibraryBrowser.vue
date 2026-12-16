@@ -137,8 +137,8 @@ const searchFieldOptions: ReadonlyArray<{ id: LibraryTextField; label: string }>
   { id: "filePath", label: "File path" },
 ];
 
-const VIEW_FETCH_ALIGNMENT = 100;
 const VIEW_FETCH_LIMIT = 200;
+const VIEW_PREFETCH_ROWS = 120;
 const MAX_CACHED_ITEMS = VIEW_FETCH_LIMIT * 8;
 
 const savedPreferences = loadLibraryPreferences();
@@ -161,7 +161,7 @@ const groupTotal = ref(0);
 const libraryTotal = ref(0);
 const totalDurationSeconds = ref(0);
 const isQuerying = ref(false);
-const pendingOffsets = new Set<number>();
+let pendingRanges = new Map<number, Promise<void>>();
 const collapsedByDefault = ref(false);
 const collapseOverrides = ref(new Set<string>());
 const selectionRanges = ref<LibrarySelectionRange[]>([]);
@@ -264,11 +264,11 @@ const rowVirtualizer = useVirtualizer(
   })),
 );
 const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems());
-const scrollTop = ref(0);
+let scrollTop = 0;
 let scrollLeft = 0;
 function rememberScroll() {
   if (!active || !scrollViewport.value) return;
-  scrollTop.value = scrollViewport.value.scrollTop;
+  scrollTop = scrollViewport.value.scrollTop;
   scrollLeft = scrollViewport.value.scrollLeft;
 }
 
@@ -294,14 +294,9 @@ const renderedRows = computed(() => {
   return rows;
 });
 
-function albumOffset(start: number, group: LibraryAlbumGroup) {
-  if (isCollapsed(group.id)) return start;
-  return Math.max(start, Math.min(scrollTop.value, start + group.matchedTracks * rowHeight.value));
-}
-
 watch(rowHeight, (height, previous) => {
-  const top = scrollTop.value * height / previous;
-  scrollTop.value = top;
+  const top = scrollTop * height / previous;
+  scrollTop = top;
   rowVirtualizer.value.measure();
   void nextTick(() => {
     if (scrollViewport.value) scrollViewport.value.scrollTop = top;
@@ -316,13 +311,15 @@ onDeactivated(() => {
 });
 onActivated(async () => {
   if (active) return;
-  const top = scrollTop.value;
+  const top = scrollTop;
   await nextTick();
   active = true;
   if (scrollViewport.value) {
     scrollViewport.value.scrollTop = top;
     scrollViewport.value.scrollLeft = scrollLeft;
   }
+  ensureVisibleItems();
+  scheduleVisibleCovers();
 });
 const trackListFollow = useTrackListFollow({
   isActive: () => active,
@@ -331,9 +328,12 @@ const trackListFollow = useTrackListFollow({
 });
 
 watch(
-  () => virtualRows.value.map((row) => row.index).join(","),
+  [
+    () => virtualRows.value[0]?.index,
+    () => virtualRows.value[virtualRows.value.length - 1]?.index,
+  ],
   () => {
-    void ensureVisibleItems();
+    ensureVisibleItems();
     scheduleVisibleCovers();
   },
 );
@@ -467,7 +467,7 @@ async function runQuery(cause: LibraryQueryCause = "user") {
     libraryTotal.value = page.libraryTotal;
     totalDurationSeconds.value = page.totalDurationSeconds;
     itemsByIndex.value = new Map(page.items.map((item) => [item.index, item]));
-    pendingOffsets.clear();
+    pendingRanges = new Map();
     clearSelection();
     emit("summary", { libraryTotal: page.libraryTotal, filteredTotal: page.total });
     await nextTick();
@@ -477,7 +477,7 @@ async function runQuery(cause: LibraryQueryCause = "user") {
       rowVirtualizer.value.scrollToIndex(0, { align: "start", behavior: "auto" });
       await trackListFollow.locateEntry();
     }
-    void ensureVisibleItems();
+    ensureVisibleItems();
     scheduleVisibleCovers();
   } catch (error) {
     if (generation === queryGeneration) {
@@ -512,7 +512,7 @@ async function locateActiveTrack(
     ) {
       return false;
     }
-    await loadViewRange(position);
+    if (!itemsByIndex.value.has(position)) await loadViewRange(position, position);
     await nextTick();
     if (!isCurrent()) {
       return false;
@@ -527,58 +527,57 @@ async function locateActiveTrack(
   }
 }
 
-async function ensureVisibleItems() {
-  if (!snapshotId.value || !virtualRows.value.length) {
-    return;
-  }
-  const missing = virtualRows.value.find((row) => !itemsByIndex.value.has(row.index));
-  if (!missing) {
-    return;
-  }
-  if (!await loadViewRange(missing.index)) return;
-  await nextTick();
-  if (virtualRows.value.some((row) => !itemsByIndex.value.has(row.index))) {
-    void ensureVisibleItems();
-  }
+function ensureVisibleItems() {
+  const rows = virtualRows.value;
+  if (!active || !snapshotId.value || !rows.length) return;
+  const first = rows[0].index;
+  const last = rows[rows.length - 1].index;
+  // Fetch the visible pages first, then warm both edges before they enter the viewport.
+  const prefetch = (start: number, end: number) => {
+    for (let index = start; index <= end; index++) {
+      if (itemsByIndex.value.has(index)) continue;
+      void loadViewRange(index);
+      index += VIEW_FETCH_LIMIT - 1 - index % VIEW_FETCH_LIMIT;
+    }
+  };
+  prefetch(first, last);
+  prefetch(Math.max(0, first - VIEW_PREFETCH_ROWS), first - 1);
+  prefetch(last + 1, Math.min(virtualTotal.value - 1, last + VIEW_PREFETCH_ROWS));
 }
 
-async function loadViewRange(index: number) {
-  const offset = Math.floor(index / VIEW_FETCH_ALIGNMENT) * VIEW_FETCH_ALIGNMENT;
-  if (!snapshotId.value || pendingOffsets.has(offset)) {
-    return;
-  }
-  pendingOffsets.add(offset);
-  const requestedSnapshot = snapshotId.value;
-  try {
-    const range = await invoke<LibraryViewRange>(TAURI_COMMANDS.localLibraryViewRange, {
-      snapshotId: requestedSnapshot,
-      offset,
-      limit: VIEW_FETCH_LIMIT,
-    });
-    if (snapshotId.value !== requestedSnapshot) {
-      return;
-    }
+function loadViewRange(index: number, centerIndex?: number) {
+  const offset = Math.floor(index / VIEW_FETCH_LIMIT) * VIEW_FETCH_LIMIT;
+  if (!snapshotId.value) return;
+  const requests = pendingRanges;
+  const pending = requests.get(offset);
+  if (pending) return pending;
+  const snapshot = snapshotId.value;
+  const request = invoke<LibraryViewRange>(TAURI_COMMANDS.localLibraryViewRange, {
+    snapshotId: snapshot,
+    offset,
+    limit: VIEW_FETCH_LIMIT,
+  }).then((range) => {
+    if (pendingRanges !== requests) return;
     const nextItems = new Map(itemsByIndex.value);
     if (range.leadingHeader) nextItems.set(range.leadingHeader.index, range.leadingHeader);
     range.items.forEach((item) => nextItems.set(item.index, item));
-    itemsByIndex.value = pruneItemCache(nextItems);
+    itemsByIndex.value = pruneItemCache(nextItems, centerIndex);
     scheduleVisibleCovers();
-    return itemsByIndex.value.has(index);
-  } catch (error) {
-    if (snapshotId.value === requestedSnapshot) {
-      emit("error", normalizeError(error));
-    }
-  } finally {
-    pendingOffsets.delete(offset);
-  }
+  }).catch((error) => {
+    if (pendingRanges === requests) emit("error", normalizeError(error));
+  }).finally(() => {
+    requests.delete(offset);
+  });
+  requests.set(offset, request);
+  return request;
 }
 
-function pruneItemCache(items: Map<number, LibraryViewItem>) {
+function pruneItemCache(items: Map<number, LibraryViewItem>, center?: number) {
   if (items.size <= MAX_CACHED_ITEMS) {
     return items;
   }
   const visible = virtualRows.value;
-  const centerIndex = visible.length ? visible[Math.floor(visible.length / 2)].index : 0;
+  const centerIndex = center ?? visible[Math.floor(visible.length / 2)]?.index ?? 0;
   const nearest = [...items.entries()]
     .sort(([leftIndex], [rightIndex]) => {
       const distance = Math.abs(leftIndex - centerIndex) - Math.abs(rightIndex - centerIndex);
@@ -1030,9 +1029,10 @@ async function toggleGroup(group: LibraryAlbumGroup) {
     else collapseOverrides.value.delete(group.id);
     virtualTotal.value = result.virtualTotal;
     itemsByIndex.value = new Map(result.items.map((item) => [item.index, item]));
-    pendingOffsets.clear();
+    pendingRanges = new Map();
     await nextTick();
     rowVirtualizer.value.scrollToIndex(result.groupVirtualIndex, { align: "start" });
+    ensureVisibleItems();
     scheduleVisibleCovers();
   } catch (error) {
     emit("error", normalizeError(error));
@@ -1286,6 +1286,7 @@ async function startRandomTrack() {
 }
 
 function scheduleVisibleCovers() {
+  if (!active) return;
   const visibleGroupIds = new Set(
     renderedRows.value
       .map((row) => row.item)
@@ -1650,6 +1651,7 @@ function taskPercent(task: { total: number; processed: number } | null) {
 }
 
 defineExpose({
+  rememberScroll,
   refresh: () => runQuery("background"),
   startFirstTrack,
   startRandomTrack,
@@ -1816,8 +1818,8 @@ defineExpose({
     <div
       v-else
       ref="scrollViewport"
-      @scroll="rememberScroll"
-      class="relative min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/25"
+      @scroll.passive="rememberScroll"
+      class="relative min-h-0 flex-1 overflow-auto [overflow-anchor:none] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-base-content/25"
       role="table"
       :aria-label="t('Library tracks')"
       :aria-rowcount="virtualTotal"
@@ -1828,7 +1830,7 @@ defineExpose({
       @contextmenu="openColumnMenu"
     >
       <div
-        class="sticky top-0 z-30 grid min-h-9 border-b border-base-300 bg-base-200 text-xs font-medium"
+        class="sticky top-0 z-30 grid h-9 border-b border-base-300 bg-base-200 text-xs font-medium"
         :style="tableGridStyle"
         role="row"
         @contextmenu="openColumnMenu"
@@ -1892,39 +1894,44 @@ defineExpose({
         <template v-for="row in renderedRows" :key="String(row.virtual.key)">
           <div
             v-if="row.item?.kind === 'albumHeader' && row.item.group"
-            :id="`library-row-${row.virtual.index}`"
-            class="absolute left-0 top-0 z-10 flex cursor-default items-stretch border-b border-base-300 text-xs"
-            :class="[
-              isGroupSelected(row.item.group) ? 'bg-neutral text-neutral-content' : 'bg-base-200 hover:bg-base-300',
-              focusedVirtualIndex === row.virtual.index ? 'outline outline-1 -outline-offset-1 outline-base-content/40' : '',
-            ]"
+            class="pointer-events-none absolute left-0 z-10"
             :style="{
               ...tableWidthStyle,
-              height: `${rowHeight * 2}px`,
-              transform: `translateY(${albumOffset(row.virtual.start, row.item.group)}px)`,
+              top: `${row.virtual.start}px`,
+              height: `${rowHeight * (2 + (isCollapsed(row.item.group.id) ? 0 : row.item.group.matchedTracks))}px`,
             }"
-            role="row"
-            :aria-rowindex="row.virtual.index + 1"
-            :aria-selected="isGroupSelected(row.item.group)"
-            draggable="true"
-            @click="selectGroup($event, row.virtual.index, row.item.group)"
-            @dblclick="playGroup(row.item.group, true)"
-            @contextmenu.stop="openGroupMenu($event, row.virtual.index, row.item.group)"
-            @dragstart="beginGroupDrag($event, row.item.group)"
           >
-            <AlbumHeader
-              :group="row.item.group"
-              :width="width"
-              :selected="isGroupSelected(row.item.group)"
-              :collapsed="isCollapsed(row.item.group.id)"
-              :cover="coverFor(row.item.group.id)"
-              :url="coverFor(row.item.group.id)?.dataUrl"
-              :loading="!row.item.group.isUngrouped && !coverFor(row.item.group.id)"
-              @toggle="toggleGroup(row.item.group)"
-              @play="playGroup(row.item.group, true)"
-              @review="reviewGroupCover(row.item.group)"
-              @filter="filterAlbum"
-            />
+            <div
+              :id="`library-row-${row.virtual.index}`"
+              class="pointer-events-auto sticky top-9 flex cursor-default items-stretch border-b border-base-300 text-xs"
+              :class="[
+                isGroupSelected(row.item.group) ? 'bg-neutral text-neutral-content' : 'bg-base-200 hover:bg-base-300',
+                focusedVirtualIndex === row.virtual.index ? 'outline outline-1 -outline-offset-1 outline-base-content/40' : '',
+              ]"
+              :style="{ height: `${rowHeight * 2}px` }"
+              role="row"
+              :aria-rowindex="row.virtual.index + 1"
+              :aria-selected="isGroupSelected(row.item.group)"
+              draggable="true"
+              @click="selectGroup($event, row.virtual.index, row.item.group)"
+              @dblclick="playGroup(row.item.group, true)"
+              @contextmenu.stop="openGroupMenu($event, row.virtual.index, row.item.group)"
+              @dragstart="beginGroupDrag($event, row.item.group)"
+            >
+              <AlbumHeader
+                :group="row.item.group"
+                :width="width"
+                :selected="isGroupSelected(row.item.group)"
+                :collapsed="isCollapsed(row.item.group.id)"
+                :cover="coverFor(row.item.group.id)"
+                :url="coverFor(row.item.group.id)?.dataUrl"
+                :loading="!row.item.group.isUngrouped && !coverFor(row.item.group.id)"
+                @toggle="toggleGroup(row.item.group)"
+                @play="playGroup(row.item.group, true)"
+                @review="reviewGroupCover(row.item.group)"
+                @filter="filterAlbum"
+              />
+            </div>
           </div>
 
           <div

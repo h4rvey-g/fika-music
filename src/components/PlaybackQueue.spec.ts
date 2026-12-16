@@ -38,6 +38,40 @@ describe("PlaybackQueue", () => {
     expect(wrapper.get(".playback-queue-box").classes()).toContain("max-w-lg!");
   });
 
+  it("opens as a native modal and handles Escape through its cancel event", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const previous = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    const showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+      this.querySelector<HTMLElement>("[autofocus]")?.focus();
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: showModal });
+    const wrapper = mount(PlaybackQueue, {
+      attachTo: document.body,
+      props: { open: false, current: null, items },
+    });
+    try {
+      await wrapper.setProps({ open: true });
+      const dialog = wrapper.get<HTMLDialogElement>("dialog");
+      expect(showModal).toHaveBeenCalledOnce();
+      expect(dialog.element.open).toBe(true);
+      expect(document.activeElement).toBe(dialog.get("[autofocus]").element);
+
+      const cancel = new Event("cancel", { cancelable: true });
+      expect(dialog.element.dispatchEvent(cancel)).toBe(false);
+      expect(wrapper.emitted("close")).toEqual([[]]);
+      await wrapper.setProps({ open: false });
+      expect(wrapper.find("dialog").exists()).toBe(false);
+    } finally {
+      if (previous) Object.defineProperty(HTMLDialogElement.prototype, "showModal", previous);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      wrapper.unmount();
+      trigger.remove();
+    }
+  });
+
   it("shows upcoming tracks and emits queue actions", async () => {
     const wrapper = mount(PlaybackQueue, {
       props: { open: true, current: null, items },

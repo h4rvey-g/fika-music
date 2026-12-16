@@ -258,6 +258,7 @@ vi.mock("./components/LibraryBrowser.vue", () => ({
       }
       expose({
         refresh: vi.fn(async () => undefined),
+        rememberScroll: vi.fn(),
         startFirstTrack: vi.fn(async () => undefined),
         startRandomTrack: libraryBrowserMocks.startRandomTrack,
         updatePlayCount: vi.fn(),
@@ -290,6 +291,7 @@ vi.mock("./components/CollectionBrowser.vue", () => ({
       });
       const methods = {
         refresh: vi.fn(async () => undefined),
+        rememberScroll: vi.fn(),
         startCollection: collectionBrowserMocks.startCollection,
         startFirstTrack: vi.fn(async () => undefined),
         updatePlayCount: vi.fn(),
@@ -1052,7 +1054,7 @@ describe("application shell", () => {
     expect(actions.find('[aria-label*="Favorite"]').exists()).toBe(false);
     await wrapper.get('[data-testid="playback-track-info"]').trigger("click");
     expect(wrapper.get('[aria-label="Immersive player"]').text()).toContain("Track 1");
-    expect(wrapper.getComponent({ name: "NowPlayingPanel" }).props("immersive")).toBe(true);
+    expect(wrapper.get('[aria-label="Immersive player"]').find('[aria-label="Now playing details"]').exists()).toBe(true);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[aria-label="Immersive player"]').exists()).toBe(false);
