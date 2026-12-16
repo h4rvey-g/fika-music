@@ -2266,7 +2266,10 @@ mod tests {
         );
 
         assert_eq!(
-            lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
             ["月光华华", "晚点名"]
         );
     }
